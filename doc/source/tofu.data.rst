@@ -1,6 +1,12 @@
 tofu.data package
 =================
 
+.. automodule:: tofu.data
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :private-members:
+
 Submodules
 ----------
 
@@ -11,6 +17,7 @@ tofu.data.\_comp module
    :members:
    :undoc-members:
    :show-inheritance:
+   :private-members:
 
 tofu.data.\_core module
 -----------------------
@@ -19,6 +26,16 @@ tofu.data.\_core module
    :members:
    :undoc-members:
    :show-inheritance:
+   :private-members:
+
+tofu.data.\_core\_new module
+----------------------------
+
+.. automodule:: tofu.data._core_new
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :private-members:
 
 tofu.data.\_def module
 ----------------------
@@ -27,14 +44,7 @@ tofu.data.\_def module
    :members:
    :undoc-members:
    :show-inheritance:
-
-tofu.data.\_physics module
---------------------------
-
-.. automodule:: tofu.data._physics
-   :members:
-   :undoc-members:
-   :show-inheritance:
+   :private-members:
 
 tofu.data.\_plot module
 -----------------------
@@ -43,12 +53,13 @@ tofu.data.\_plot module
    :members:
    :undoc-members:
    :show-inheritance:
+   :private-members:
 
+tofu.data.\_spectrafit2d module
+-------------------------------
 
-Module contents
----------------
-
-.. automodule:: tofu.data
+.. automodule:: tofu.data._spectrafit2d
    :members:
    :undoc-members:
    :show-inheritance:
+   :private-members:

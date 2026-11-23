@@ -1,5 +1,6 @@
 # No .pyc files
 *.pyc
+*.egg
 
 # No .so, .c or .nfs files
 *.o
@@ -13,6 +14,9 @@ tofu/geom/*.html
 
 # No images
 #*.png
+
+# automated creation
+tofu/geom/openmp_enabled.py
 
 # Mac stuff
 *.AppleDouble
@@ -31,6 +35,13 @@ NextUpdate*
 # No swap files
 *.swp
 
+# No PBS files
+*.ER
+*.OU
+
+# no benchmarks from air speed velocity
+.asv/
+
 # No plugins
 tofu/plugins/
 tofu/geom/build/
@@ -43,6 +54,8 @@ build/
 # Tex files
 *.aux
 *.log
+*.out
+*.toc
 
 # coverage output
 .coverage
@@ -70,3 +83,16 @@ doc/source/auto_examples/
 
 # do not commit nose tests files
 *.noseids
+
+# no pip wheel metadata
+pip-wheel-metadata/
+
+# no temporary data files
+inputs_temp/*.txt
+#inputs_temp/*.npz
+
+# Notebooks checkpoints
+**/.ipynb_checkpoints
+
+# benchmark
+tofu/benchmarks/results/didier-XH310V2/*.json

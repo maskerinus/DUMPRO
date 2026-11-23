@@ -1,10 +1,31 @@
+.. _contributing-to-tofu:
 
-Contributing to tofu
-====================
+Contribute to tofu
+==================
 
-You found a bug, or you want to add something to the library ? This
+You found a bug, or you want to add something to the library? This
 tutorial will show you how to get the repository and the first steps to
 contribute to the project.
+
+Bug reports and suggestions
+----------------------------
+
+If you found a bug in **tofu**, or if you have a suggestion, the best is to open
+an issue directly on our `github page <https://github.com/ToFuProject/tofu/issues>`_.
+If you are opening an issue related to a bug found, please specify the version
+of the librairies (**tofu**, python, etc.) you are using, any configuration
+information that might be helpful to us (OS, server, how you installed
+**tofu**), a minimal example to recreate the bug (if possible), and the log
+files or errors you might have got.
+
+For known bugs, :ref:`scroll down to the last section <Knownbugs>`.
+
+
+Developping in the code
+-----------------------
+
+The basic tools
+"""""""""""""""
 
 There are many tools and concepts to get familiar with when contributing
 to an **open-source python library**. A good place to get started is the
@@ -63,15 +84,23 @@ environment.
    (long) <https://www.atlassian.com/git/tutorials>`__ or `this short
    one <https://rogerdudler.github.io/git-guide/>`__
 -  Compile ``python setup.py build_ext --inplace``
--  Make sure tests are running ``nosetests``
+-  Make sure tests are running ``pytest tofu/tests``
 
 
+Where to start?
+"""""""""""""""
 
 If you wish to contribute, but don't know where to start, check `our
 open issues <https://github.com/ToFuProject/tofu/issues>`__. You can
 also read `this
 tutorial <https://github.com/firstcontributions/first-contributions>`__,
-on how to contribute to a github project. Before modifying the code, you
+on how to contribute to a github project.
+
+
+Git branches and pull requests
+""""""""""""""""""""""""""""""
+
+Before modifying the code, you
 should create a new branch (based on the *devel* branch) and switch to it.
 
 ::
@@ -88,3 +117,56 @@ page <https://github.com/ToFuProject/tofu/pulls>`__, from your branch,
 accept it.
 
 
+Continuous integration
+""""""""""""""""""""""
+
+For each pull request (PR) on github, there will be a series of tests run to
+make sure the modifications introduced to the library did not introduce any
+errors. If all tests pass, you should see something like the image below.
+
+.. image:: images/travis.png
+
+If there is an error (red cross instead of green check) it can be either that
+your code is breaking the normal functionning of the code, or (less probably)
+that there is a bug in the unit tests. Please try and understand what went wrong.
+If you cannot find the problem, you can ask for help by commenting on the PR.
+Additionally to the unit tests, we have integrated pep8speaks_, a bot that will
+check your coding style.
+
+.. _pep8speaks: https://pep8speaks.com/
+
+.. image:: images/pep8speaks.png
+
+
+
+.. _Knownbugs:
+
+Known bugs
+-----------
+
+``numpy.ndarayy size changed``
+""""""""""""""""""""""""""""""
+
+`NumPy 1.20 <https://numpy.org/devdocs/release/1.20.0-notes.html#the-pyarray-descrcheck-macro-is-modified>`_
+introduced a different ABI (application binary interface, basically changing the
+binary size of its objects), Cython librairies compiled with older version but
+using this new version for building its wheels, will encounter the error below:
+
+::
+
+   ValueError: numpy.ndarray size changed, may indicate binary incompatibility. Expected 88 from C header, got 80 from PyObject
+
+So we recommend using the latest version of ``NumPy (>= 1.20)``.
+If that's not possible for whatever reasons, there are still some workarounds
+you can try (see `this post for example
+<https://github.com/scikit-learn-contrib/hdbscan/issues/457#issuecomment-773671043>`_).
+The one that has worked best for us is using the following line
+to compile ``tofu``
+
+::
+
+   pip install tofu --no-build-isolation --no-cache-dir --no-binary :all:
+
+If you still encounter this issue, if you have questions, or want to
+suggests other solutions, you can comment in the issue opened on github
+for this matter: `here <https://github.com/ToFuProject/tofu/issues/483>`_.

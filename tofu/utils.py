@@ -3,12 +3,13 @@
 import os
 import sys
 import collections
-from abc import ABCMeta, abstractmethod
+# from abc import ABCMeta, abstractmethod
 import importlib
 import getpass
 import subprocess
 import itertools as itt
 import warnings
+import inspect
 
 # Common
 import scipy.io as scpio
@@ -20,32 +21,43 @@ import matplotlib.pyplot as plt
 
 # tofu-specific
 from tofu import __version__
-import tofu.pathfile as tfpf
 
+_SAVEPATH = os.getcwd()
 _SEP = '.'
 _dict_lexcept_key = []
-_pyv = int(sys.version[0])
 
 _SAVETYP = '__type__'
 _NSAVETYP = len(_SAVETYP)
+
+_LIDS_CUSTOM = ['magfieldlines', 'events', 'shortcuts', 'config']
+
+
+# Useful scalar types
+_NINT = (np.int32, np.int64)
+_INT = (int,) + _NINT
+_NFLOAT = (np.float32, np.float64)
+_FLOAT = (float,) + _NFLOAT
+_NUMB = _INT + _FLOAT
 
 
 ###############################################
 #           File searching
 ###############################################
 
-def FileNotFoundMsg(pattern,path,lF, nocc=1, ntab=0):
-    assert type(pattern) in [str,list]
+
+def FileNotFoundMsg(pattern, path, lF, nocc=1, ntab=0):
+    assert type(pattern) in [str, list]
     assert type(path) is str
     assert type(lF) is list
     pat = pattern if type(pattern) is str else str(pattern)
     tab = "    "*ntab
-    msg = ["Wrong number of matches (%i) !"%nocc]
-    msg += ["    for : %s"%pat]
-    msg += ["    in  : %s"%path]
-    msg += ["    =>    %s"%str(lF)]
-    msg = "\n".join([tab+ss for ss in msg])
-    return msg
+    msg = [
+        f"Wrong number of matches ({nocc} vs {len(lF)})!",
+        f"\tfor: {pat}",
+        f"\tin : {path}",
+        f"\t=>    {lF}",
+    ]
+    return "\n".join([tab + ss for ss in msg])
 
 
 def FindFilePattern(pattern, path, nocc=1, ntab=0):
@@ -55,7 +67,7 @@ def FindFilePattern(pattern, path, nocc=1, ntab=0):
     assert all([type(ss) is str for ss in pat])
     lF = os.listdir(path)
     lF = [ff for ff in lF if all([ss in ff for ss in pat])]
-    assert len(lF)==nocc, FileNotFoundMsg(pat,path,lF, nocc, ntab=ntab)
+    assert len(lF) == nocc, FileNotFoundMsg(pat, path, lF, nocc, ntab=ntab)
     return lF
 
 
@@ -143,11 +155,11 @@ def flatten_dict(d, parent_key='', sep=None, deep='ref',
         if k not in lexcept_key:
             if issubclass(v.__class__, ToFuObjectBase):
                 if deep=='dict':
-                    v = v.to_dict(deep='dict')
+                    v = v.to_dict(sep=sep, deep='dict')
                 elif deep=='copy':
                     v = v.copy(deep='copy')
             new_key = parent_key + sep + k if parent_key else k
-            if isinstance(v, collections.MutableMapping):
+            if isinstance(v, collections.abc.MutableMapping):
                 items.extend(flatten_dict(v, new_key,
                                           deep=deep, sep=sep).items())
             else:
@@ -321,7 +333,15 @@ def save(obj, path=None, name=None, sep=None, deep=False, mode='npz',
     # Get stripped dictionnary
     deep = 'dict' if deep else 'ref'
     if sep is None:
-        sep = _SEP
+        if mode == 'mat':
+            sep = '_'
+        else:
+            sep = _SEP
+    if mode == 'mat' and sep == '.':
+        msg = ("sep='.' cannot be used when mode='mat' (incompatible)\n"
+               + "Matlab would interpret variables as structures")
+        raise Exception(msg)
+
     dd = obj.to_dict(strip=strip, sep=sep, deep=deep)
 
     pathfileext = os.path.join(path,name+'.'+mode)
@@ -357,9 +377,9 @@ def _save_npzmat_dict(dd, sep=None):
             # None will be recreated at load time
             pass
         elif (type(dd[k]) in [int,float,bool,str]
-              or issubclass(dd[k].__class__,np.int)
-              or issubclass(dd[k].__class__,np.float)
-              or issubclass(dd[k].__class__,np.bool_)):
+              or issubclass(dd[k].__class__, int)
+              or issubclass(dd[k].__class__, float)
+              or issubclass(dd[k].__class__, np.bool_)):
             dnpzmat[k] = np.asarray([dd[k]])
         elif type(dd[k]) in [tuple,list]:
             dnpzmat[k] = np.asarray(dd[k])
@@ -423,10 +443,11 @@ def _filefind(name, path=None, lmodes=['.npz','.mat']):
     lf = os.listdir(path)
     lf = [ff for ff in lf if all([ss in ff for ss in name])]
     if len(lf) != 1:
-        msg = "No / several matching files found:"
-        msg += "\n  folder: {0}".format(path)
-        msg += "\n  for   : {0}".format('['+', '.join(name)+']')
-        msg += "\n    " + "\n    ".join(lf)
+        msg = ("No / several matching files found:\n"
+               + "  folder:      {}\n".format(path)
+               + "  looking for: {}\n".format('['+', '.join(name)+']')
+               + "  found:\n\t"
+               + "\n\t".join(lf))
         raise Exception(msg)
     nameext = lf[0]
 
@@ -446,8 +467,64 @@ def _filefind(name, path=None, lmodes=['.npz','.mat']):
     return name, mode, pfe
 
 
+def get_param_from_file_name(pfe=None, lparams=None, test=True):
+    """ Try to extract desired parameter from file name
 
-def load(name, path=None, strip=None, verb=True):
+    tofu typically saves files with names formatted as:
+        XXX_Key0param0_Key1param1_Key2param2...
+
+    Where:
+        - XXX corresponds to the sub-package that created the file
+        - Keyiparami are (key, value) parameter pairs, when possible
+
+    """
+
+    # Check inputs
+    if test is True:
+        # Check inputs
+        c0 = (isinstance(lparams, str)
+              or (isinstance(lparams, list)
+                  and all([isinstance(pp, str) for pp in lparams])))
+        if not c0:
+            msg = ("Arg lparams must be a str of list of str!\n"
+                   + "Provided:\n{}".format(lparams))
+            raise Exception(msg)
+
+        c0 = os.path.isfile(pfe)
+        if not c0:
+            msg = ("Provided file does not exist!\n"
+                   + "{}".format(pfe))
+            raise Exception(msg)
+
+    if isinstance(lparams, str):
+        lparams = [lparams]
+
+    # Get params
+    path, name = os.path.split(os.path.abspath(pfe))
+
+    # First, try from file name
+    dout = dict.fromkeys(lparams)
+    lk = name.split("_")
+    nk = len(lk)
+    for pp in lparams:
+        lind = [ii for ii in range(nk) if '_'+pp in '_'+lk[ii]]
+        if len(lind) == 1:
+            dout[pp] = lk[lind[0]].replace(pp, '')
+            if dout[pp].isnumeric():
+                dout[pp] = int(dout[pp])
+            elif '.' in dout[pp]:
+                try:
+                    dout[pp] = float(dout[pp])
+                except Exception as err:
+                    pass
+        elif len(lind) > 1:
+            msg = ("Several values for key {} found in file:\n"
+                   + "    file: {}".format(pfe))
+            warnings.warn(msg)
+    return dout
+
+
+def load(name, path=None, strip=None, verb=True, allow_pickle=None):
     """     Load a tofu object file
 
     Can load from .npz or .txt files
@@ -469,14 +546,14 @@ def load(name, path=None, strip=None, verb=True):
         Flag indocating whether to print a summary of the loaded file
     """
 
-    lmodes = ['.npz','.mat','.txt']
+    lmodes = ['.npz', '.mat', '.txt', '.csv']
     name, mode, pfe = _filefind(name=name, path=path, lmodes=lmodes)
 
-    if mode == 'txt':
+    if mode in ['txt', 'csv']:
         obj = _load_from_txt(name, pfe)
     else:
         if mode == 'npz':
-            dd = _load_npz(pfe)
+            dd = _load_npz(pfe, allow_pickle=allow_pickle)
         elif mode == 'mat':
             dd = _load_mat(pfe)
 
@@ -546,7 +623,7 @@ def _get_load_npzmat_dict(out, pfe, mode='npz', exclude_keys=[]):
                 if out[k].ndim == 1:
                     dout[k] = out[k].tolist()
                 else:
-                    dout[k] = np.squeeze(out[k],axis=0).tolist()
+                    dout[k] = np.atleast_1d(np.squeeze(out[k],axis=0)).tolist()
                 if type(dout[k][0]) is str:
                     dout[k] = [kk.strip() for kk in dout[k]]
             else:
@@ -555,7 +632,7 @@ def _get_load_npzmat_dict(out, pfe, mode='npz', exclude_keys=[]):
                 dout[k] = tuple(dout[k])
         elif typ=='ndarray':
             if mode == 'mat':
-                dout[k] = np.squeeze(out[k])
+                dout[k] = np.atleast_1d(np.squeeze(out[k]))
                 if dout[k].shape == (0,0):
                     dout[k] = dout[k].ravel()
             else:
@@ -573,13 +650,15 @@ def _get_load_npzmat_dict(out, pfe, mode='npz', exclude_keys=[]):
     return dout
 
 
-
-def _load_npz(pfe):
+def _load_npz(pfe, allow_pickle=None):
+    if allow_pickle is None:
+        allow_pickle = True
 
     try:
-        out = np.load(pfe, mmap_mode=None)
+        out = np.load(pfe, mmap_mode=None, allow_pickle=allow_pickle)
     except UnicodeError:
-        out = np.load(pfe, mmap_mode=None, encoding='latin1')
+        out = np.load(pfe, mmap_mode=None, allow_pickle=allow_pickle,
+                      encoding='latin1')
     except Exception as err:
         raise err
 
@@ -597,9 +676,80 @@ def _load_mat(pfe):
     return _get_load_npzmat_dict(out, pfe, mode='mat', exclude_keys=lsmat)
 
 
+###############################################
+#       Getting parameters from txt files
+###############################################
+
+
+def from_txt_extract_params(pfe=None, lparams=None, comments=None):
+    """ Extract key parameters stored as commented lines at top of file
+
+    tofu saves some data to txt files with the following formatting:
+        - a series of commented (#) lines, each with format:
+            # key: value
+        - a 1d or 2d np.ndarray
+
+    This routine extracts the desired parameters from the commented lines
+
+    """
+
+    # Check inputs
+    if comments is None:
+        comments = '#'
+
+    c0 = os.path.isfile(pfe)
+    if not c0:
+        msg = ("Provided file does not exist!\n"
+               + "{}".format(pfe))
+        raise Exception(msg)
+
+    c0 = (isinstance(lparams, str)
+          or (isinstance(lparams, list)
+              and all([isinstance(pp, str) for pp in lparams])))
+    if not c0:
+        msg = ("Arg lparams must be a str of list of str!\n"
+               + "Provided:\n{}".format(lparams))
+        raise Exception(msg)
+    if isinstance(lparams, str):
+        lparams = [lparams]
+
+    # First, try from file name
+    dout = get_param_from_file_name(pfe=pfe, lparams=lparams, test=False)
+
+    # Then try from file content (overwrite but warn)
+    lout = lparams + [comments, ":", "=", " ", "\n", "\t"]
+    with open(pfe) as fid:
+        for pp in lparams:
+            while True:
+                line = fid.readline()
+                if pp in line:
+                    for kk in lout:
+                        line = line.replace(kk, "")
+                    if line.isnumeric():
+                        line = int(line)
+                    elif '.' in line:
+                        try:
+                            line = float(line)
+                        except Exception as err:
+                            pass
+                    if dout.get(pp) is not None and dout[pp] != line:
+                        msg = ("Inconsistency between file name and content\n"
+                               + "\t- file: {}\n".format(pfe)
+                               + "\t- parameter: {}\n".format(pp)
+                               + "\t- from name: {}\n".format(dout[pp])
+                               + "\t- from content: {}\n".format(line))
+                        warnings.warn(msg)
+                    dout[pp] = line
+                    break
+                elif not line:
+                    break
+    return dout
+
+
 #######
 #   tf.geom.Struct - specific
 #######
+
 
 def _load_from_txt(name, pfe, Name=None, Exp=None):
 
@@ -629,22 +779,37 @@ _DEF_IMAS_PLASMA_SIG = {'core_profiles':{'plot_sig':['1dTe','1dne'],
                                          'other':['t']}}
 
 def _get_exception(q, ids, qtype='quantity'):
+    # -------------------
+    # import imas2tofu
+    try:
+        from tofu.imas2tofu import MultiIDSLoader
+    except Exception as err:
+        msg = str(err)
+        msg += "\n\n module imas2tofu does not seem available\n"
+        msg += "  => imas may not be installed ?"
+        raise Exception(msg)
+
     msg = MultiIDSLoader._shortcuts(ids=ids,
                                     verb=False, return_=True)
     col = ['ids', 'shortcut', 'long version']
     msg = MultiIDSLoader._getcharray(msg, col)
-    msg = "\nArgs quantity and quant_X must be valid shortcuts for ids %s"%ids
-    msg += "\n\nAvailable shortcuts are:\n%s"%msg
-    msg += "\n\nProvided:\n    - %s: %s\n"%(qtype,str(qq))
+    msg += "\nArgs quantity and quant_X must be valid shortcuts for ids "
+    msg += " %s" % ids
+    msg += "\n\nAvailable shortcuts are:\n%s" % msg
+    msg += "\n\nProvided:\n    - %s: %s\n" % (qtype, str(q))
     raise Exception(msg)
 
 
-def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
-                   ids=None, Name=None, out=None, tlim=None, config=None,
-                   occ=None, indch=None, indDescription=None, equilibrium=None,
+def load_from_imas(shot=None, run=None, user=None, database=None, version=None,
+                   ids=None, Name=None, returnas=None, tlim=None,
+                   occ=None, indch=None, description_2d=None, equilibrium=None,
                    dsig=None, data=None, X=None, t0=None, dextra=None,
-                   plot=True, plot_sig=None, plot_X=None, sharex=False,
-                   bck=True, indch_auto=True, t=None, init=None):
+                   plot=True, plot_sig=None, plot_X=None,
+                   sharex=False, invertx=None, extra=True,
+                   bck=True, indch_auto=True, t=None,
+                   config=None, tosoledge3x=None,
+                   mag_init_pts=None, mag_sep_dR=None, mag_sep_nbpts=None):
+
     # -------------------
     # import imas2tofu
     try:
@@ -657,14 +822,16 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
         raise Exception(msg)
 
     lok = ['Config', 'Plasma2D', 'Cam', 'Data']
-    c0 = out is None or out in lok
+    c0 = returnas is None or returnas in lok
     if not c0:
-        msg = "Arg out must be in %s"%str(lok)
+        msg = "Arg returnas must be in {}".format(str(lok))
         raise Exception(msg)
 
     # -------------------
     # Prepare ids
-    assert ids is None or type(ids) in [list,str]
+    if type(ids) not in [list, str]:
+        msg = "Please specify an ids to load data from!"
+        raise Exception(msg)
     if type(ids) is str:
         ids = [ids]
     if type(ids) is list:
@@ -673,9 +840,9 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     # -------------------
     # Pre-check ids
     lidsok = sorted([k for k in dir(imas) if k[0] != '_'])
-    lidscustom = ['magfieldlines']
+    lidscustom = _LIDS_CUSTOM
     lidsout = [ids_ for ids_ in ids
-               if (ids_ is not None and ids_ not in lidsok+lidscustom)]
+               if (ids_ is not None and ids_ not in lidsok + lidscustom)]
     if len(lidsout) > 0:
         msg = "ids %s matched no known imas ids !\n"%str(lidsout)
         msg += "  => Available imas ids are:\n"
@@ -686,11 +853,17 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     if nids > 1:
         assert not any([ids_ in ids for ids_ in lidscustom])
 
+    # -------------------
+    # print shortcuts if relevant
+    if ids == ['shortcuts']:
+        imas2tofu.MultiIDSLoader.get_shortcutsc(force=True)
+        return
 
     # -------------------
     # Prepare shot
-    shot = np.r_[shot].astype(int)
-    nshot = shot.size
+    if shot is not None:
+        shot = np.r_[shot].astype(int)
+        nshot = shot.size
 
     # -------------------
     # Call magfieldline if relevant
@@ -698,59 +871,189 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
         assert shot.size == 1
         import tofu.mag as tfm
         plot = True
+        if invertx is None:
+            invertx = True
+
+        multi = imas2tofu.MultiIDSLoader(shot=shot[0], run=run, user=user,
+                                         database=database, version=version,
+                                         ids='equilibrium')
+        equi = multi.to_Plasma2D()
+
         if t is None:
-            t = np.r_[38]
+            # Get time in the middle of equilibrium time interval
+            t = equi.ddata['equilibrium.t']['data'][
+                int(0.5*equi.ddata['equilibrium.t']['data'].size)]
         t = np.atleast_1d(t).ravel()
-        if init is None:
-            init = [[2.9],[0.],[0.]]
+
+        equi_ind_t = np.abs(t - equi.ddata['equilibrium.t']['data']).argmin()
+        equi_ind_r_ext = np.argmax(equi.ddata['equilibrium.sep']['data']
+                                   [equi_ind_t][0])
+        equi_r_ext = equi.ddata['equilibrium.sep']['data'][
+                     equi_ind_t][0][equi_ind_r_ext]
+        equi_z_r_ext = equi.ddata['equilibrium.sep']['data'][
+                       equi_ind_t][1][equi_ind_r_ext]
+
+        if mag_sep_nbpts is None:
+            mag_sep_nbpts = 5
+        if mag_sep_dR is None:
+            mag_sep_dR = 0.
+        r_init = [equi_r_ext + mag_sep_dR]*mag_sep_nbpts
+        phi_init = [ii*2.*np.pi/mag_sep_nbpts for ii in range(mag_sep_nbpts)]
+        z_init = [equi_z_r_ext]*mag_sep_nbpts
+        init_plt = [r_init, phi_init, z_init]
 
         if False:
-            multi = imas2tofu.MultiIDSLoader(shot=shot[0], run=run, user=user,
-                                             tokamak=tokamak, version=version,
-                                             ids='wall')
+            multi = imas2tofu.MultiIDSLoader(
+                shot=shot[0], run=run, user=user,
+                database=database, version=version,
+                ids='wall',
+            )
             config = multi.to_Config(plot=False)
         else:
             import tofu.geom as tfg
-            config = tfg.utils.create_config('B2')
+            config = tfg.utils.create_config('B3')
         if config.nStruct > 1:
             config.set_colors_random()
-        trace = tfm.MagFieldLines(int(shot[0])).trace_mline(init, t,
-                                                       direction='FWD',
-                                                       length_line=None,
-                                                       stp=None)
+        trace = tfm.MagFieldLines(int(shot[0])).trace_mline(init_plt, t,
+                                                            direction='FWD',
+                                                            length_line=35,
+                                                            stp=None)
+        trace_rev = tfm.MagFieldLines(
+                    int(shot[0])).trace_mline(init_plt, t,
+                                              direction='REV',
+                                              length_line=35,
+                                              stp=None)
+
         refpt = np.r_[2.4,0.]
-        dax = config.plot_phithetaproj_dist(refpt)
+        dax = config.plot_phithetaproj_dist(refpt, invertx=invertx)
+
+        if mag_init_pts is not None:
+            trace_init = tfm.MagFieldLines(
+                         int(shot[0])).trace_mline(mag_init_pts, t,
+                                                   direction='FWD',
+                                                   length_line=35,
+                                                   stp=None)
+            trace_init_rev = tfm.MagFieldLines(
+                             int(shot[0])).trace_mline(mag_init_pts, t,
+                                                       direction='REV',
+                                                       length_line=35,
+                                                       stp=None)
+            trace_init[0] = trace_init[0] + trace_init_rev[0]
+
+            for kk in range(0, len(trace_init[0])):
+                phi_init = np.arctan2(np.sin(trace_init[0][kk]['p']),
+                                      np.cos(trace_init[0][kk]['p']))
+                theta_init = np.arctan2(trace_init[0][kk]['z']-refpt[1],
+                                        trace_init[0][kk]['r']-refpt[0])
+                indnan = ((np.abs(np.diff(phi_init)) > np.pi)
+                          | (np.abs(np.diff(theta_init))
+                             > np.pi)).nonzero()[0] + 1
+                dax['dist'][0].plot(np.insert(phi_init, indnan, np.nan),
+                                    np.insert(theta_init, indnan, np.nan),
+                                    linewidth=3, color='red')
+                dax['cross'][0].plot(trace_init[0][kk]['r'],
+                                     trace_init[0][kk]['z'],
+                                     linewidth=3, color='red')
+                x = trace_init[0][kk]['r']*np.cos(trace_init[0][kk]['p'])
+                y = trace_init[0][kk]['r']*np.sin(trace_init[0][kk]['p'])
+                dax['hor'][0].plot(x, y, linewidth=3, color='red')
+            alpha_mag_lines = 0.7
+        else:
+            alpha_mag_lines = 1.
+
         for ii in range(0,len(trace)):
-            for jj in range(0,len(trace[ii])):
+            # Concatenate trace lists
+            # trace[ii] = trace[ii] + trace_rev[ii]
+            for jj in range(0, len(trace[ii])):
                 lab = r't = %s s'%str(t[ii])
-                phi = np.arctan2(np.sin(trace[ii][jj]['p']), np.cos(trace[ii][jj]['p']))
-                theta = np.arctan2(trace[ii][jj]['z']-refpt[1], trace[ii][jj]['r']-refpt[0])
+                phi = np.arctan2(np.sin(trace[ii][jj]['p']),
+                                 np.cos(trace[ii][jj]['p']))
+                theta = np.arctan2(trace[ii][jj]['z']-refpt[1],
+                                   trace[ii][jj]['r']-refpt[0])
+                # insert nans for clean periodicity
+                indnan = ((np.abs(np.diff(phi)) > np.pi)
+                          | (np.abs(np.diff(theta)) > np.pi)).nonzero()[0] + 1
+                l, = dax['dist'][0].plot(np.insert(phi, indnan, np.nan),
+                                         np.insert(theta, indnan, np.nan),
+                                         label=lab, alpha=alpha_mag_lines)
+                color = l.get_color()
+                dax['cross'][0].plot(trace[ii][jj]['r'], trace[ii][jj]['z'],
+                                     label=lab, alpha=alpha_mag_lines,
+                                     color=color)
+                x = trace[ii][jj]['r']*np.cos(trace[ii][jj]['p'])
+                y = trace[ii][jj]['r']*np.sin(trace[ii][jj]['p'])
+                dax['hor'][0].plot(x, y, label=lab, alpha=alpha_mag_lines,
+                                   color=color)
+                # rev
+                phi = np.arctan2(np.sin(trace_rev[ii][jj]['p']),
+                                 np.cos(trace_rev[ii][jj]['p']))
+                theta = np.arctan2(trace_rev[ii][jj]['z']-refpt[1],
+                                   trace_rev[ii][jj]['r']-refpt[0])
                 # insert nans for clean periodicity
                 indnan = ((np.abs(np.diff(phi)) > np.pi)
                           | (np.abs(np.diff(theta)) > np.pi)).nonzero()[0] + 1
                 dax['dist'][0].plot(np.insert(phi, indnan, np.nan),
                                     np.insert(theta, indnan, np.nan),
-                                    label=lab)
-                dax['cross'][0].plot(trace[ii][jj]['r'], trace[ii][jj]['z'],
-                                     label=lab)
-                x = trace[ii][jj]['r']*np.cos(trace[ii][jj]['p'])
-                y = trace[ii][jj]['r']*np.sin(trace[ii][jj]['p'])
-                dax['hor'][0].plot(x, y, label=lab)
+                                    label=lab, alpha=alpha_mag_lines,
+                                   color=color)
+                dax['cross'][0].plot(trace_rev[ii][jj]['r'],
+                                     trace_rev[ii][jj]['z'],
+                                     label=lab, alpha=alpha_mag_lines,
+                                     color=color)
+                x = trace_rev[ii][jj]['r']*np.cos(trace_rev[ii][jj]['p'])
+                y = trace_rev[ii][jj]['r']*np.sin(trace_rev[ii][jj]['p'])
+                dax['hor'][0].plot(x, y, label=lab, alpha=alpha_mag_lines,
+                                   color=color)
+
+        dax['cross'][0].plot(equi.ddata['equilibrium.sep'][
+                             'data'][equi_ind_t][0],
+                             equi.ddata['equilibrium.sep'][
+                             'data'][equi_ind_t][1],
+                             linestyle='-.', color='k', alpha=0.8)
+
+        s01 = multi.get_data(dsig={'equilibrium': ['strike0', 'strike1']},
+                             return_all=False)['equilibrium']
+        dax['cross'][0].plot(s01['strike0']['data'][equi_ind_t][0],
+                             s01['strike0']['data'][equi_ind_t][1],
+                             '+', color='k', markersize=10)
+        dax['cross'][0].plot(s01['strike1']['data'][equi_ind_t][0],
+                             s01['strike1']['data'][equi_ind_t][1],
+                             '+', color='k', markersize=10)
+        dax['t'][0].figure.suptitle('Shot {0}, t = {1:6.3f} s'
+                                    .format(shot[0], t[0]))
         return dax
 
+    elif ids == ['events']:
+        multi = imas2tofu.MultiIDSLoader(shot=shot[0], run=run, user=user,
+                                         database=database, version=version,
+                                         ids='pulse_schedule', ids_base=False)
+        multi.get_events(verb=True)
+        return
+
+    elif ids == ['config']:
+        import tofu.geom as tfg
+        if config in [None, False]:
+            tfg.utils.get_available_config()
+        else:
+            conf = tfg.utils.create_config(config)
+            conf.set_colors_random()
+            conf.plot()
+            if tosoledge3x not in [None, False]:
+                conf.to_SOLEDGE3X(path=tosoledge3x)
+        return
 
     # -------------------
-    # Prepare out
-    loutok = ['Config','Plasma2D','Cam','Data']
-    c0 = out is None
-    c1 = out in loutok
-    c2 = type(out) is list and all([oo is None or oo in loutok
-                                    for oo in out])
+    # Prepare returnas
+    loutok = ['Config', 'Plasma2D', 'Cam', 'Data']
+    c0 = returnas is None
+    c1 = returnas in loutok
+    c2 = type(returnas) is list and all([oo is None or oo in loutok
+                                         for oo in returnas])
     assert c0 or c1 or c2
     if c0:
-        out = [None for _ in ids]
+        returnas = [None for _ in ids]
     elif c1:
-        out = [str(out) for _ in ids]
+        returnas = [str(returnas) for _ in ids]
 
     # Temporary caveat
     if nids > 1:
@@ -766,35 +1069,36 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
 
         # Config
         if ids[ii] == 'wall':
-            assert out[ii] in [None,'Config']
-            out[ii] = 'Config'
-        if out[ii] == 'Config':
-            assert ids[ii] in [None,'wall']
+            assert returnas[ii] in [None, 'Config']
+            returnas[ii] = 'Config'
+        if returnas[ii] == 'Config':
+            assert ids[ii] in [None, 'wall']
 
         # Plasma2D
         lids = imas2tofu.MultiIDSLoader._lidsplasma
         if ids[ii] in lids:
-            assert out[ii] in [None,'Plasma2D']
-            out[ii] = 'Plasma2D'
-        if out[ii] == 'Plasma2D':
+            assert returnas[ii] in [None, 'Plasma2D']
+            returnas[ii] = 'Plasma2D'
+        if returnas[ii] == 'Plasma2D':
             assert ids[ii] in lids
 
         # Cam or Data
         lids = imas2tofu.MultiIDSLoader._lidsdiag
         if ids[ii] in lids:
-            assert out[ii] in [None,'Cam','Data']
-            if out[ii] is None:
-                out[ii] = 'Data'
-        if out[ii] in ['Cam','Data']:
+            assert returnas[ii] in [None, 'Cam', 'Data']
+            if returnas[ii] is None:
+                returnas[ii] = 'Data'
+        if returnas[ii] in ['Cam', 'Data']:
             assert ids[ii] in lids
 
-    dout = {shot[jj]: {oo:[] for oo in set(out)} for jj in range(0,nshot)}
+    dout = {shot[jj]: {oo: [] for oo in set(returnas)}
+            for jj in range(0, nshot)}
 
     # -------------------
     # Prepare plot_ and complement ids
-    lPla = [ii for ii in range(0,nids) if out[ii] == 'Plasma2D']
-    lCam = [ii for ii in range(0,nids) if out[ii] == 'Cam']
-    lDat = [ii for ii in range(0,nids) if out[ii] == 'Data']
+    lPla = [ii for ii in range(0, nids) if returnas[ii] == 'Plasma2D']
+    lCam = [ii for ii in range(0, nids) if returnas[ii] == 'Cam']
+    lDat = [ii for ii in range(0, nids) if returnas[ii] == 'Data']
     nPla, nCam, nDat = len(lPla), len(lCam), len(lDat)
     if nDat > 1:
         plot_ = False
@@ -825,7 +1129,7 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     if nDat > 0 or nCam > 0 or nPla > 0:
         if 'wall' not in lids:
             lids.append('wall')
-        if nDat > 0 or nPla > 0 and dextra is None:
+        if (nDat > 0 or nPla > 0) and extra is True:
             if 'equilibrium' not in lids:
                 lids.append('equilibrium')
             if 'lh_antennas' not in lids:
@@ -869,34 +1173,39 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     # load
     for ss in shot:
         multi = imas2tofu.MultiIDSLoader(shot=ss, run=run, user=user,
-                                         tokamak=tokamak, version=version,
+                                         database=database, version=version,
                                          ids=lids)
 
         # export to instances
-        for ii in range(0,nids):
-            if out[ii] == 'Config':
-                dout[ss]['Config'].append(multi.to_Config(Name=Name, occ=occ,
-                                                          indDescription=indDescription,
-                                                          plot=False))
+        for ii in range(0, nids):
+            try:
+                if returnas[ii] == 'Config':
+                    dout[ss][returnas[ii]].append(multi.to_Config(
+                        Name=Name, occ=occ,
+                        description_2d=description_2d, plot=False))
 
-            elif out[ii] == 'Plasma2D':
-                dout[ss]['Plasma2D'].append(multi.to_Plasma2D(Name=Name, occ=occ,
-                                                              tlim=tlim, dsig=dsig, t0=t0,
-                                                              plot=False, plot_sig=plot_sig,
-                                                              dextra=dextra, plot_X=plot_X,
-                                                              config=config,
-                                                              bck=bck))
-            elif out[ii] == 'Cam':
-                dout[ss]['Cam'].append(multi.to_Cam(Name=Name, occ=occ,
-                                                    ids=lids[ii], indch=indch, config=config,
-                                                    plot=False))
-            elif out[ii] == "Data":
-                dout[ss]['Data'].append(multi.to_Data(Name=Name, occ=occ,
-                                                      ids=lids[ii], tlim=tlim, dsig=dsig,
-                                                      config=config, data=data, X=X, indch=indch,
-                                                      indch_auto=indch_auto, t0=t0,
-                                                      dextra=dextra,
-                                                      plot=False, bck=bck))
+                elif returnas[ii] == 'Plasma2D':
+                    dout[ss][returnas[ii]].append(multi.to_Plasma2D(
+                        Name=Name, occ=occ,
+                        tlim=tlim, dsig=dsig, t0=t0,
+                        plot=False, plot_sig=plot_sig,
+                        dextra=dextra, plot_X=plot_X,
+                        config=config, bck=bck))
+                elif returnas[ii] == 'Cam':
+                    dout[ss][returnas[ii]].append(multi.to_Cam(
+                        Name=Name, occ=occ,
+                        ids=lids[ii], indch=indch, config=config,
+                        plot=False))
+                elif returnas[ii] == "Data":
+                    dout[ss][returnas[ii]].append(multi.to_Data(
+                        Name=Name, occ=occ,
+                        ids=lids[ii], tlim=tlim, dsig=dsig,
+                        config=config, data=data, X=X, indch=indch,
+                        indch_auto=indch_auto, t0=t0,
+                        dextra=dextra, plot=False, bck=bck))
+            except Exception as err:
+                warnings.warn('{}: {}'.format(lids[ii], str(err)))
+                dout[ss][returnas[ii]].append(None)
 
     # -------------------
     # plot if relevant
@@ -904,47 +1213,74 @@ def load_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
 
         # Config & Cam
         for ss in shot:
-            for k0 in set(['Config','Cam']).intersection(out):
+            for k0 in set(['Config', 'Cam']).intersection(returnas):
                 for ii in range(0, len(dout[ss][k0])):
-                    dout[ss][k0][ii].plot()
+                    if dout[ss][k0][ii] is not None:
+                        dout[ss][k0][ii].plot()
 
         # Plasma2D
         if nshot == 1 and nPla == 1:
-            dout[shot[0]]['Plasma2D'][0].plot(plot_sig, X=plot_X, bck=bck)
+            if dout[shot[0]]['Plasma2D'][0] is not None:
+                dout[shot[0]]['Plasma2D'][0].plot(plot_sig, X=plot_X, bck=bck)
         elif nshot > 1 and nPla == 1:
             ld = [dout[ss]['Plasma2D'][0].get_Data(plot_sig, X=plot_X,
                                                    plot=False)
-                  for ss in shot[1:]]
-            d0 = dout[shot[0]]['Plasma2D'][0].get_Data(plot_sig, X=plot_X,
-                                                       plot=False)
-            d0.plot_compare(ld, bck=bck)
+                  for ss in shot if dout[ss]['Plasma2D'][0] is not None]
+            if len(ld) == 1:
+                ld[0].plot(bck=bck)
+            elif len(ld) > 1:
+                ld[0].plot_compare(ld[1:], bck=bck)
 
         # Data
         elif nshot == 1 and nDat == 1:
-            dout[shot[0]]['Data'][0].plot(bck=bck)
+            if dout[shot[0]]['Data'][0] is not None:
+                dout[shot[0]]['Data'][0].plot(bck=bck)
         elif nshot > 1 and nDat == 1:
-            ld = [dout[ss]['Data'][0] for ss in shot[1:]]
-            dout[shot[0]]['Data'][0].plot_compare(ld, bck=bck)
+            ld = [dout[ss]['Data'][0] for ss in shot
+                  if dout[ss]['Data'][0] is not None]
+            if len(ld) > 0:
+                tit = "{} - {}".format(ld[0].Id.Exp, ld[0].Id.Diag)
+                if len(ld) == 1:
+                    ld[0].plot(bck=bck, tit=tit)
+                else:
+                    ld[0].plot_compare(ld[1:], bck=bck, tit=tit)
         elif nshot == 1 and nDat > 1:
-            ld = dout[shot[0]]['Data'][1:]
-            dout[shot[0]]['Data'][0].plot_combine(ld, sharex=sharex, bck=bck)
+            ld = [dd for dd in dout[shot[0]]['Data'] if dd is not None]
+            if len(ld) > 0:
+                tit = multi._dids[ld[0].Id.Diag]['idd']
+                if len(ld) == 1:
+                    ld[0].plot(bck=bck, tit=tit)
+                else:
+                    ld[0].plot_combine(ld[1:], sharex=sharex, bck=bck, tit=tit)
 
     # return
     if nshot == 1 and nDat == 1:
         dout = dout[shot[0]]['Data'][0]
     elif nshot == 1 and nPla == 1:
         dout = dout[shot[0]]['Plasma2D'][0]
-    return out
+    return dout
 
 
+def calc_from_imas(
+    shot=None, run=None, user=None, database=None, version=None,
+    shot_eq=None, run_eq=None, user_eq=None, database_eq=None,
+    shot_prof=None, run_prof=None, user_prof=None, database_prof=None,
+    ids=None, Name=None, out=None, tlim=None, config=None,
+    occ=None, indch=None, description_2d=None, equilibrium=None,
+    dsig=None, data=None, X=None, t0=None, dextra=None,
+    Brightness=None, res=None, interp_t=None, extra=None,
+    plot=None, plot_compare=True, sharex=False,
+    input_file=None, output_file=None, coefs=None,
+    bck=True, indch_auto=True, t=None, init=None
+):
+    """ Calculate syntehtic signal for a diagnostic
 
-def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
-                   ids=None, Name=None, out=None, tlim=None, config=None,
-                   occ=None, indch=None, indDescription=None, equilibrium=None,
-                   dsig=None, data=None, X=None, t0=None, dextra=None,
-                   Brightness=None, res=None, interp_t=None,
-                   plot=True, plot_compare=True, sharex=False,
-                   bck=True, indch_auto=True, t=None, init=None):
+    Read the geometry from an idd (database, user, shot, run)
+    Read the equilibrium from the same / another idd
+    Read the profile from the same / another idd
+
+    """
+
     # -------------------
     # import imas2tofu
     try:
@@ -952,19 +1288,50 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
         import tofu.imas2tofu as imas2tofu
     except Exception as err:
         msg = str(err)
-        msg += "\n\n module imas2tofu does not seem available\n"
-        msg += "  => imas may not be installed ?"
+        msg += ("\n\n module imas2tofu does not seem available\n"
+                + "  => imas may not be installed?")
         raise Exception(msg)
 
     lok = ['Data']
     c0 = out is None or out in lok
     if not c0:
-        msg = "Arg out must be in %s"%str(lok)
+        msg = "Arg out must be in {}".format(lok)
         raise Exception(msg)
+
+    if plot is None:
+        if output_file is not None:
+            plot = False
+        else:
+            plot = True
+    if extra is None:
+        if input_file is not None:
+            extra = False
+        else:
+            extra = True
+
+    # Equilibrium idd
+    if database_eq is None:
+        database_eq = database
+    if user_eq is None:
+        user_eq = user
+    if shot_eq is None:
+        shot_eq = shot
+    if run_eq is None:
+        run_eq = run
+
+    # prof idd
+    if database_prof is None:
+        database_prof = database
+    if user_prof is None:
+        user_prof = user
+    if shot_prof is None:
+        shot_prof = shot
+    if run_prof is None:
+        run_prof = run
 
     # -------------------
     # Prepare ids
-    assert ids is None or type(ids) in [list,str]
+    assert ids is None or type(ids) in [list, str]
     if type(ids) is str:
         ids = [ids]
     if type(ids) is list:
@@ -977,7 +1344,7 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     lidsout = [ids_ for ids_ in ids
                if (ids_ is not None and ids_ not in lidsok+lidscustom)]
     if len(lidsout) > 0:
-        msg = "ids %s matched no known imas ids !\n"%str(lidsout)
+        msg = "ids {} matched no known imas ids !\n".format(lidsout)
         msg += "  => Available imas ids are:\n"
         msg += repr(lidsok)
         raise Exception(msg)
@@ -986,12 +1353,24 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     if nids > 1:
         assert not any([ids_ in ids for ids_ in lidscustom])
 
+    # Check if input_file
+    if input_file is not None:
+        lids_input_file = ['bremsstrahlung_visible']
+        if nids != 1 or ids[0] not in lids_input_file:
+            msg = ("input_file is only available for a single ids in:\n"
+                   + "\t- " + "\n\t- ".join(lids_input_file))
+            raise Exception(msg)
 
     # -------------------
     # Prepare shot
     shot = np.r_[shot].astype(int)
     nshot = shot.size
 
+    # Check if input_file
+    if input_file is not None:
+        if nshot != 1:
+            msg = "input_file not available for multiple shots!"
+            raise Exception(msg)
 
     # -------------------
     # Prepare out
@@ -1010,8 +1389,8 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     if nids > 1:
         if not all([ids_ in imas2tofu.MultiIDSLoader._lidsdiag
                     for ids_ in ids]):
-            msg = "tf.load_from_imas() only handles multipe ids\n"
-            msg += "if all are diagnostics ids !"
+            msg = ("tf.load_from_imas() only handles multipe ids "
+                   + "if all are diagnostics ids!")
             raise Exception(msg)
 
     # -------------------
@@ -1064,8 +1443,8 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
     if nDat > 0 or nCam > 0 or nPla > 0:
         if 'wall' not in lids:
             lids.append('wall')
-        if nDat > 0 or nPla > 0 and dextra is None:
-            if 'equilibrium' not in lids:
+        if (nDat > 0 or nPla > 0) and extra is True:
+            if nPla > 0 and 'equilibrium' not in lids:
                 lids.append('equilibrium')
             if 'lh_antennas' not in lids:
                 lids.append('lh_antennas')
@@ -1074,18 +1453,6 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
         if t0 not in [None, False] and (nDat > 0 or nPla > 0):
             if 'pulse_schedule' not in lids:
                 lids.append('pulse_schedule')
-
-    # Complement ids in diag-specific way
-    for ids in lids:
-        if ids in imas2tofu.MultiIDSLoader._didsdiag.keys():
-            dd = imas2tofu.MultiIDSLoader._didsdiag[ids]
-            if dd.get('synth') is not None:
-                for v0 in dd['synth']['dsynth'].values():
-                    for v1 in v0:
-                        if '.' in v1:
-                            v20, v21 = v1.split('.')
-                            if v20 not in lids:
-                                lids.append(v20)
 
     # -------------------
     # If plot and plasma, default dsig, plot_sig, plot_X
@@ -1115,32 +1482,110 @@ def calc_from_imas(shot=None, run=None, user=None, tokamak=None, version=None,
             if qq not in lk:
                 _get_exception(qq, lids[0], qtype='X')
 
-
     # -------------------
     # load
-    for ss in shot:
-        multi = imas2tofu.MultiIDSLoader(shot=ss, run=run, user=user,
-                                         tokamak=tokamak, version=version,
-                                         ids=lids)
 
-        # export to instances
-        for ii in range(0,nids):
-            if out[ii] == "Data":
-                multi.calc_signal(ids=lids[ii],
-                                  tlim=tlim, dsig=dsig,
-                                  config=config, t=t,
-                                  res=res, indch=indch,
-                                  Brightness=Brightness,
-                                  interp_t=interp_t,
-                                  indch_auto=indch_auto,
-                                  t0=t0, dextra=dextra,
-                                  plot=True,
-                                  plot_compare=plot_compare)
+    lidsdiag = [kk for kk in lids
+                if kk in imas2tofu.MultiIDSLoader._lidsdiag]
+    if input_file is None:
+        for ss in shot:
+            multi = imas2tofu.MultiIDSLoader(
+                shot=ss, run=run, user=user,
+                database=database, version=version,
+                ids=lids, synthdiag=False,
+                get=False,
+            )
 
+            lids_synth = multi.get_inputs_for_synthsignal(lidsdiag,
+                                                          returnas=list,
+                                                          verb=False)
+            if 'equilibrium' in lids_synth:
+                multi.add_ids('equilibrium', database=database_eq,
+                              user=user_eq, shot=shot_eq, run=run_eq,
+                              get=False)
+                lids_synth.remove('equilibrium')
 
+            if len(lids_synth) > 0:
+                multi.add_ids(lids_synth, database=database_prof,
+                              user=user_prof, shot=shot_prof, run=run_prof,
+                              get=False)
+            multi.open_get_close()
 
+            # export to instances
+            for ii in range(0, nids):
+                if out[ii] == "Data":
+                    multi.calc_signal(ids=lids[ii],
+                                      tlim=tlim, dsig=dsig,
+                                      config=config, t=t,
+                                      res=res, indch=indch,
+                                      Brightness=Brightness,
+                                      interp_t=interp_t,
+                                      indch_auto=indch_auto,
+                                      t0=t0, dextra=dextra,
+                                      coefs=coefs, plot=True, bck=bck,
+                                      plot_compare=plot_compare)
 
+    else:
+        multi = imas2tofu.MultiIDSLoader(shot=shot[0], run=run, user=user,
+                                         database=database, version=version,
+                                         ids=lids, synthdiag=False, get=False)
+        if 'bremsstrahlung_visible' in lids:
+            multi.add_ids('equilibrium', get=True)
+            plasma = multi.to_Plasma2D()
+            lf = ['t', 'rhotn', 'brem']
+            lamb = multi.get_data(
+                dsig={'bremsstrahlung_visible': 'lamb'},
+                return_all=False
+            )['bremsstrahlung_visible']['lamb']
+            dout = imas2tofu.get_data_from_matids(input_file,
+                                                  return_fields=lf,
+                                                  lamb=lamb[0])
+            plasma.add_ref(key='core_profiles.t', data=dout['t'], group='time',
+                           origin='input_file')
+            nrad = dout['rhotn'].shape[1]
+            plasma.add_ref(key='core_profiles.radius', data=np.arange(0, nrad),
+                           group='radius', origin='input_file')
+            plasma.add_quantity(key='core_profiles.1drhotn',
+                                data=dout['rhotn'],
+                                depend=('core_profiles.t',
+                                        'core_profiles.radius'),
+                                origin='input_file',
+                                quant='rhotn', dim='rho', units='adim.')
+            plasma.add_quantity(key='core_profiles.1dbrem', data=dout['brem'],
+                                depend=('core_profiles.t',
+                                        'core_profiles.radius'),
+                                origin='input_file')
+            cam = multi.to_Cam(plot=False)
+            sig = cam.calc_signal_from_Plasma2D(plasma,
+                                                quant='core_profiles.1dbrem',
+                                                ref1d='core_profiles.1drhotn',
+                                                ref2d='equilibrium.2drhotn',
+                                                coefs=coefs, bck=bck,
+                                                Brightness=True, plot=plot)[0]
+        if output_file is not None:
+            try:
+                # Format output dictionnary to be saved
+                dout = {'shot': shot[0],
+                        't': sig.t,
+                        'data': sig.data,
+                        'units_t': 's',
+                        'units_data': 'ph / (s.m2.sr.m)',
+                        'channels': sig.dchans('names'),
+                        'tofu_version': __version__}
 
+                # Save to specified path + filename + extension
+                if output_file[-4:] != '.mat':
+                    assert len(output_file.split('.')) == 1
+                    output_file += '.mat'
+                scpio.savemat(output_file, dout)
+                msg = ("Successfully saved in:\n"
+                       + "\t{}".format(output_file))
+                print(msg)
+            except Exception as err:
+                msg = str(err)
+                msg += "\nCould not save computed synthetic signal to:\n"
+                msg += "scpio.savemat({0}, dout)".format(output_file)
+                warnings.warn(msg)
 
 
 #############################################
@@ -1159,8 +1604,8 @@ def _check_InputsGeneric(ld, tab=0):
     bstr1 = "\n"+"    "*(tab+1) + "Expected: "
     bstr2 = "\n"+"    "*(tab+1) + "Provided: "
 
-    ltypes_f2i = [int,float,np.integer,np.floating]
-    ltypes_i2f = [int,float,np.integer,np.floating]
+    ltypes_f2i = _NUMB
+    ltypes_i2f = _NUMB
 
     # Check
     err, msg = False, ''
@@ -1172,10 +1617,13 @@ def _check_InputsGeneric(ld, tab=0):
                 msgk += bstr1 + "class {0}".format(ld[k]['cls'].__name__)
                 msgk += bstr2 + "class %s"%ld[k]['var'].__class__.__name__
         if 'NoneOrCls' in ld[k].keys():
-            c = ld[k]['var'] is None or isinstance(ld[k]['var'],ld[k]['cls'])
+            c = ld[k]['var'] is None or isinstance(ld[k]['var'],
+                                                   ld[k]['NoneOrCls'])
             if not c:
                 errk = True
-                msgk += bstr1 + "None or class {0}".format(ld[k]['cls'].__name__)
+                msgk += bstr1 + "None or class {0}".format(
+                    ld[k]['NoneOrCls'].__name__
+                )
                 msgk += bstr2 + "class %s"%ld[k]['var'].__class__.__name__
         if 'in' in ld[k].keys():
             if not ld[k]['var'] in ld[k]['in']:
@@ -1239,6 +1687,19 @@ def _check_InputsGeneric(ld, tab=0):
                 msgk += bstr1 + "convertible to >0 int from %s"%str(ltypes_f2i)
                 msgk += bstr2 + "{0}".format(ld[k]['var'])
             ld[k]['var'] = None if c0 else int(ld[k]['var'])
+        if 'NoneOrFloatPos' in ld[k].keys():
+            c0 = ld[k]['var'] is None
+            lc = [(issubclass(ld[k]['var'].__class__, cc)
+                   and float(ld[k]['var']) == ld[k]['var']
+                   and ld[k]['var'] > 0)
+                  for cc in ltypes_f2i]
+            if not (c0 or any(lc)):
+                errk = True
+                msgk += bstr1 + "convertible to >0 float from {}".format(
+                    ltypes_f2i
+                )
+                msgk += bstr2 + "{0}".format(ld[k]['var'])
+            ld[k]['var'] = None if c0 else float(ld[k]['var'])
         if '>' in ld[k].keys():
             if not np.all(np.greater(ld[k]['var'], ld[k]['>'])):
                 errk = True
@@ -1279,8 +1740,9 @@ def _get_attrdictfromobj(obj, dd):
 
 class ToFuObjectBase(object):
 
-    __metaclass__ = ABCMeta
+    # __metaclass__ = ABCMeta
     _dstrip = {'strip':None, 'allowed':None}
+    __object = object()
 
     # Does not exist before Python 3.6 !!!
     def __init_subclass__(cls, *args, **kwdargs):
@@ -1302,8 +1764,7 @@ class ToFuObjectBase(object):
             self._init(**kwdargs)
         self._Done = True
 
-
-    @abstractmethod
+    # @abstractmethod
     def _reset(self):
         """ To be overloaded """
         pass
@@ -1312,7 +1773,7 @@ class ToFuObjectBase(object):
         """ To be overloaded """
         pass
 
-    @abstractmethod
+    # @abstractmethod
     def _init(self, **kwdargs):
         """ To be overloaded """
         pass
@@ -1394,7 +1855,11 @@ class ToFuObjectBase(object):
         # Get just len
         nn = np.char.str_len(ar).max(axis=0)
         if col is not None:
-            assert len(col) in ar.shape
+            if len(col) not in ar.shape:
+                msg = ("len(col) should be in np.array(ar, dtype='U').shape:\n"
+                       + "\t- len(col) = {}\n".format(len(col))
+                       + "\t- ar.shape = {}".format(ar.shape))
+                raise Exception(msg)
             if len(col) != ar.shape[1]:
                 ar = ar.T
                 nn = np.char.str_len(ar).max(axis=0)
@@ -1451,11 +1916,13 @@ class ToFuObjectBase(object):
         # pass
 
     def __repr__(self):
-        if hasattr(self, 'get_summary'):
-            return self.get_summary(return_='msg', verb=False)
-        else:
-            return object.__repr__(self)
-
+        try:
+            if hasattr(self, 'get_summary'):
+                return self.get_summary(return_='msg', verb=False)
+            else:
+                return object.__repr__(self)
+        except Exception:
+            return self.__class__.__name__
 
     #############################
     #  strip and to/from dict
@@ -1537,7 +2004,7 @@ class ToFuObjectBase(object):
         # Call class-specific
         dd = self._to_dict()
         # ---------------------
-        dd['dId'] = self._get_dId()
+        dd['dId'] = self._get_dId(sep=sep)
         dd['dstrip'] = {'dict':self._dstrip, 'lexcept':None}
 
         dout = {}
@@ -1558,7 +2025,7 @@ class ToFuObjectBase(object):
         dout = flatten_dict(dout, parent_key='', sep=sep, deep=deep)
         return dout
 
-    def _get_dId(self):
+    def _get_dId(self, sep=None):
         """ To be overloaded """
         return {'dict':{}}
 
@@ -1635,7 +2102,6 @@ class ToFuObjectBase(object):
     #  operator overloading
     #############################
 
-
     def __eq__(self, obj, lexcept=[], detail=True, verb=True):
         msg = "The 2 objects have different "
         # Check class
@@ -1679,7 +2145,7 @@ class ToFuObjectBase(object):
                         if not eqk:
                             m0 = str(d0[k])
                             m1 = str(d1[k])
-                    elif type(d0[k]) in [int,float,np.int64,np.float64]:
+                    elif isinstance(d0[k], _NUMB):
                         eqk = np.allclose([d0[k]],[d1[k]], equal_nan=True)
                         if not eqk:
                             m0 = str(d0[k])
@@ -1689,8 +2155,11 @@ class ToFuObjectBase(object):
                         if eqk:
                             eqk = d0[k].dtype == d1[k].dtype
                             if eqk:
-                                if (issubclass(d0[k].dtype.type, np.int)
-                                    or issubclass(d0[k].dtype.type, np.float)):
+                                c0 = (
+                                    issubclass(d0[k].dtype.type, int)
+                                    or issubclass(d0[k].dtype.type, float)
+                                )
+                                if c0:
                                     eqk = np.allclose(d0[k],d1[k], equal_nan=True)
                                 else:
                                     eqk = np.all(d0[k]==d1[k])
@@ -1723,6 +2192,13 @@ class ToFuObjectBase(object):
                                 if not eqk:
                                     m0 = 'tri ' + str(d0[k].triangles)
                                     m1 = 'tri ' + str(d1[k].triangles)
+                    elif 'trifind' in k:
+                        lpar0 = inspect.signature(d0[k]).parameters
+                        lpar1 = inspect.signature(d1[k]).parameters
+                        eqk = lpar0.keys() == lpar1.keys()
+                        if not eqk:
+                            m0 = 'tri ' + lpar0.keys()
+                            m1 = 'tri ' + lpar1.keys()
                     else:
                         msg = "How to handle :\n"
                         msg += "    {0} is a {1}".format(k,str(type(d0[k])))
@@ -1747,6 +2223,8 @@ class ToFuObjectBase(object):
     def __ne__(self, obj, detail=True, verb=True):
         return not self.__eq__(obj, detail=detail, verb=verb)
 
+    def __hash__(self):
+        return self.__object.__hash__()
 
 
 class ToFuObject(ToFuObjectBase):
@@ -1787,8 +2265,8 @@ class ToFuObject(ToFuObjectBase):
         """
         return self._Id
 
-    def _get_dId(self):
-        return {'dict':self.Id.to_dict()}
+    def _get_dId(self, sep=None):
+        return {'dict': self.Id.to_dict(sep=sep)}
 
     def _reset(self):
         if hasattr(self,'_Id'):
@@ -1858,18 +2336,261 @@ class ToFuObject(ToFuObjectBase):
             indr[ind2[ii],ind1[ii]] = ii
         return ind1, ind2, indr
 
+    @staticmethod
+    def _checkformat_Narray(aa, name='aa', N=3, dim=2,
+                            extramsg=''):
+        if aa is not None:
+            assert N in [2, 3]
+            assert dim in [1, 2, 3]
+            aa = np.atleast_1d(aa)
+            if N not in aa.shape:
+                msg = ("Array {}.shape should containg {}\n".format(name, N)
+                       + "\t- provided shape: {}".format(aa.shape))
+                raise Exception(msg)
+            if aa.ndim == 1 and dim == 2:
+                aa = aa[:, None]
+            elif aa.ndim == 2 and dim == 1:
+                aa = aa.ravel()
+            if aa.shape[0] != N and aa.ndim == 2:
+                aa = aa.T
+            if not (aa.ndim == dim and aa.shape[0] == N):
+                msg = (
+                    "Arg {} must be a ({}, ...) np.ndarray\n".format(name, N)
+                    + "\t- provided: {}\n".format(aa)
+                    + extramsg)
+                raise Exception(msg)
+        return aa
+
+    @staticmethod
+    def _checkformat_scalar(ss, name='ss', extramsg=''):
+        if ss is not None:
+            if not isinstance(ss, _NUMB):
+                msg = ("Please provide {} as a float:\n".format(name)
+                       + "\t- provided: {} ({})\n".format(ss, type(ss))
+                       + extramsg)
+                raise Exception(msg)
+        return ss
+
+    @classmethod
+    def _rotate_pts_vectors_around_3daxis(cls, pts=None, vect=None,
+                                          angle=None, axis=None):
+
+        # angle, pts, vect and axis
+        angle = cls._checkformat_scalar(angle, name='angle')
+        pts = cls._checkformat_Narray(pts, name='pts', N=3, dim=2)
+        vect = cls._checkformat_Narray(vect, name='vect', N=3, dim=2)
+        axis = cls._checkformat_Narray(axis, name='vect', N=2, dim=2)
+        if axis.shape != (2, 3):
+            msg = ("Arg axis must be a tuple of 2 arrays of len()=3\n"
+                   + "\t- axis[0] is the (x,y,z) coords of a point\n"
+                   + "\t- axis[1] is the (x,y,z) coords of a vector")
+            raise Exception(msg)
+        ax_pt = axis[0, :][:, None]
+        ax_ez = axis[1, :] / np.linalg.norm(axis[1, :])
+        if np.abs(ax_ez[2]) > 0.999:
+            ax_ex = np.r_[1, 0, 0]
+        else:
+            ax_ex = np.r_[-ax_ez[1], ax_ez[0], 0.]
+        ax_ex = ax_ex - np.sum(ax_ex*ax_ez)*ax_ez
+        ax_ex = ax_ex / np.linalg.norm(ax_ex)
+        ax_ey = np.cross(ax_ez, ax_ex)
+        ax_ex = ax_ex[:, None]
+        ax_ey = ax_ey[:, None]
+        ax_ez = ax_ez[:, None]
+
+        # Compute pts
+        if pts is not None:
+            ptsv = pts - ax_pt
+            ptsz = np.sum(ptsv*ax_ez, axis=0)
+            ptsr = np.hypot(np.sum(ptsv*ax_ex, axis=0),
+                            np.sum(ptsv*ax_ey, axis=0))
+            ptsang = np.arctan2(np.sum(ptsv*ax_ey, axis=0),
+                                np.sum(ptsv*ax_ex, axis=0))
+            ang2 = ptsang + angle
+            pts2 = (ax_pt + ptsz*ax_ez
+                    + ptsr*(np.cos(ang2)*ax_ex + np.sin(ang2)*ax_ey))
+            if vect is None:
+                return pts2
+
+        # Compute vect
+        if vect is not None:
+            vz = np.sum(vect*ax_ez, axis=0)
+            vr = np.hypot(np.sum(vect*ax_ex, axis=0),
+                          np.sum(vect*ax_ey, axis=0))
+            vang = np.arctan2(np.sum(vect*ax_ey, axis=0),
+                              np.sum(vect*ax_ex, axis=0))
+            ang2 = vang + angle
+            vect2 = (vz*ax_ez
+                     + vr*(np.cos(ang2)*ax_ex + np.sin(ang2)*ax_ey))
+            if pts is None:
+                return vect2
+        return pts2, vect2
+
+    @classmethod
+    def _rotate_pts_vectors_around_torusaxis(cls, pts=None, vect=None,
+                                             angle=None):
+        return cls._rotate_pts_vectors_around_3daxis(pts, vect,
+                                                     angle=angle,
+                                                     axis=([0., 0., 0.],
+                                                           [0., 0., 1.]))
+
+    @classmethod
+    def _rotate_pts_vectors_in_poloidal_plane(cls, pts=None, vect=None,
+                                              angle=None,
+                                              phi=None, axis_rz=None):
+        # phi
+        phi = cls._checkformat_scalar(phi, name='phi')
+        axis_rz = cls._checkformat_Narray(axis_rz, name='axis_rz', N=2, dim=1)
+        ax_pt = np.r_[axis_rz[0]*np.cos(phi),
+                      axis_rz[0]*np.sin(phi), axis_rz[1]]
+        ax_v = np.r_[np.sin(phi), -np.cos(phi), 0.]
+        return cls._rotate_pts_vectors_around_3daxis(pts, vect,
+                                                     angle=angle,
+                                                     axis=(ax_pt, ax_v))
+
+    @classmethod
+    def _rotate_pts_vectors_in_poloidal_plane_2D(cls, pts_rz=None,
+                                                 vect_rz=None,
+                                                 angle=None,
+                                                 axis_rz=None):
+        # Check format input
+        angle = cls._checkformat_scalar(angle, name='angle')
+        pts_rz = cls._checkformat_Narray(pts_rz, name='pts_rz', N=2, dim=2)
+        vect_rz = cls._checkformat_Narray(vect_rz, name='vect_rz', N=2, dim=2)
+        axis_rz = cls._checkformat_Narray(axis_rz, name='axis_rz', N=2, dim=1)
+        if any([axis_rz is None, angle is None]):
+            msg = "Please provide both axis_rz and angle !"
+            raise Exception(msg)
+        if all([pts_rz is None, vect_rz is None]):
+            msg = "Neither pts_rz nor vect_rz was provided, nothing to rotate"
+            raise Exception(msg)
+
+        # Compute
+        if pts_rz is not None:
+            rad = np.hypot(pts_rz[1]-axis_rz[1], pts_rz[0]-axis_rz[0])
+            ang = np.arctan2(pts_rz[1]-axis_rz[1], pts_rz[0]-axis_rz[0])
+            ptsrz2 = np.array([axis_rz[0] + rad*np.cos(ang+angle),
+                               axis_rz[1] + rad*np.sin(ang+angle)])
+            if vect_rz is None:
+                return ptsrz2
+
+        if vect_rz is not None:
+            rad = np.linalg.norm(vect_rz)
+            ang = np.arctan2(vect_rz[1], vect_rz[0])
+            vectrz2 = np.array([rad*np.cos(ang+angle),
+                                rad*np.sin(ang+angle)])
+            if pts_rz is None:
+                return vectrz2
+        return ptsrz2, vectrz2
+
+    @classmethod
+    def _translate_pts_3d(cls, pts=None,
+                          direction=None, distance=None):
+        pts = cls._checkformat_Narray(pts, name='pts', N=3, dim=2)
+        distance = cls._checkformat_scalar(distance, name='distance')
+        direction = cls._checkformat_Narray(direction,
+                                            name='direction', N=3, dim=1)
+        direction = direction / np.linalg.norm(direction)
+        return pts + distance*direction[:, None]
+
+    @classmethod
+    def _translate_pts_poloidal_plane(cls, pts=None, phi=None,
+                                      direction_rz=None, distance=None):
+        phi = cls._checkformat_scalar(phi, name='phi')
+        direction_rz = cls._checkformat_Narray(direction_rz,
+                                               name='direction', N=2, dim=1)
+        try:
+            pts = cls._checkformat_Narray(pts, name='pts', N=3, dim=2)
+        except Exception as err:
+            pts = cls._checkformat_Narray(pts, name='pts', N=2, dim=2)
+            if phi is None:
+                msg = "If pts are in (R, Z) coordinates, please provide phi!"
+                raise Exception(msg)
+            pts = np.array([pts[0, :]*np.cos(phi),
+                            pts[0, :]*np.sin(phi), pts[1, :]])
+
+        direction = np.array([direction_rz[0]*np.cos(phi),
+                              direction_rz[0]*np.sin(phi), direction_rz[1]])
+        return cls._translate_pts_3d(pts, direction, distance)
+
+    @classmethod
+    def _translate_pts_poloidal_plane_2D(cls, pts_rz=None,
+                                         direction_rz=None, distance=None):
+        direction_rz = cls._checkformat_Narray(direction_rz,
+                                               name='direction_rz',
+                                               N=2, dim=1)
+        pts_rz = cls._checkformat_Narray(pts_rz,
+                                         name='pts_rz', N=2, dim=2)
+        distance = cls._checkformat_scalar(distance, name='distance')
+        return pts_rz + distance*direction_rz[:, None]
+
+    def _checkformat_set_move(cls, move, param, kwdargs):
+        c0 = (isinstance(move, str)
+              and hasattr(cls, move)
+              and any([ss in move for ss in ['rotate', 'translate']]))
+        if not (c0 or move is None):
+            msg = ("move must be a str matching the name of a valid"
+                   + " movement method (rotate/translate)\n"
+                   + "\t- provided: {}".format(move))
+            raise Exception(msg)
+
+        if move is None:
+            return None, None, None
+
+        func = getattr(cls, move)
+        sig = inspect.signature(func).parameters.keys()
+        if param is None:
+            param = 0.
+        param = cls._checkformat_scalar(param)
+        lc0 = [kk in sig for kk in kwdargs.keys()]
+        lc1 = ['angle' not in kwdargs.keys(), 'distance' not in kwdargs.keys(),
+               'return_copy' not in kwdargs.keys()]
+        if not (all(lc0) and all(lc1)):
+            msg = ("extra keyword arguments cannot include:\n"
+                   + "\t- 'angle'\n"
+                   + "\t- 'distance'\n"
+                   + "\t- 'return_copy'\n"
+                   + "  you provided: {}".format(kwdargs.keys()))
+            raise Exception(msg)
+        kwdargs = {kk: np.asarray(vv) if hasattr(vv, '__iter__') else vv
+                   for kk, vv in kwdargs.items()}
+        return move, param, kwdargs
+
+    def _move(self, param, dictname=''):
+        if getattr(self, dictname).get('move') is None:
+            msg = ("Default movement not defined\n"
+                   + "  => use self.set_move()")
+            raise Exception(msg)
+        lk = ['move', 'move_param', 'move_kwdargs']
+        move, param0, kwdargs = [getattr(self, dictname)[kk] for kk in lk]
+        if kwdargs is None:
+            kwdargs = {}
+
+        func = getattr(self, move)
+        dparam = param - param0
+        func(dparam, return_copy=False, **kwdargs)
+        return param
+
     def save(self, path=None, name=None,
              strip=None, sep=None, deep=True, mode='npz',
              compressed=False, verb=True, return_pfe=False):
+
+        if name is None and self.Id.Name is None:
+            msg = "Please set a unique instance name before saving using:\n"
+            msg += "    self.Id.set_Name( name )\n\n"
+            msg += "  => (to avoid saving of different instances with no name)"
+            raise Exception(msg)
+        if path is None and self.Id.SavePath is None:
+            msg = "Please specify a saving path (path=...)"
+            raise Exception(msg)
+
         return save(self, path=path, name=name,
                     sep=sep, deep=deep, mode=mode,
                     strip=strip, compressed=compressed,
                     return_pfe=return_pfe, verb=verb)
 
-if sys.version[0]=='2':
-    ToFuObject.save.__func__.__doc__ = save.__doc__
-else:
-    ToFuObject.save.__doc__ = save.__doc__
+
+ToFuObject.save.__doc__ = save.__doc__
 
 
 #############################################
@@ -1929,11 +2650,6 @@ class ID(ToFuObjectBase):
                  SavePath=None, usr=None, dUSR=None, lObj=None,
                  fromdict=None, include=None, sep=None):
 
-        # To replace __init_subclass__ for Python 2
-        if sys.version[0]=='2':
-            self._dstrip = ToFuObjectBase._dstrip.copy()
-            self.__class__._strip_init()
-
         kwdargs = locals()
         del kwdargs['self']
         #super()
@@ -1964,18 +2680,41 @@ class ID(ToFuObjectBase):
                                  SaveName=None, include=None,
                                  lObj=None, dUSR=None):
         # Str args
-        ls = [usr,Type,SavePath,Exp,Diag,SaveName]
+        if SavePath is None:
+            SavePath = _SAVEPATH
+        ls = [usr, Type, SavePath, Exp, Diag, SaveName]
         assert all(ss is None or type(ss) is str for ss in ls)
         if usr is None:
             try:
                 usr = getpass.getuser()
             except:
                 pass
-        assert shot is None or type(shot) is int and shot>=0
-        assert Deg is None or type(Deg) is int and Deg>=0
-        assert Cls is not None
-        assert issubclass(Cls, ToFuObject)
-        assert include is None or type(include) is list
+        lc = [shot is None or (type(shot) is int and shot >= 0),
+              Deg is None or (type(Deg) is int and Deg >= 0),
+              Cls is not None and issubclass(Cls, ToFuObject),
+              include is None or isinstance(include, list)]
+        if not all(lc):
+            msg = ""
+            if not lc[0]:
+                msg += ("\nArg shot should be either:\n"
+                        + "\t- None\n"
+                        + "\t- int and positive\n"
+                        + "  You provided: {}".format(shot))
+            if not lc[1]:
+                msg += ("\nArg Deg should be either:\n"
+                        + "\t- None\n"
+                        + "\t- int and positive\n"
+                        + "  You provided: {}".format(Deg))
+            if not lc[2]:
+                msg += ("\nArg Cls should be a ToFuObject subclass!"
+                        + "  You provided: {}".format(Cls))
+            if not lc[3]:
+                msg += ("\nArg include should be either:\n"
+                        + "\t- None\n"
+                        + "\t- list\n"
+                        + "  You provided: {}".format(include))
+            raise Exception(msg)
+
         dout = locals()
         del dout['ls']
         return dout
@@ -2057,10 +2796,7 @@ class ID(ToFuObjectBase):
         nMax = max(cls._dstrip['allowed'])
         doc = ""
         doc = ToFuObjectBase.strip.__doc__.format(doc,nMax)
-        if sys.version[0]=='2':
-            cls.strip.__func__.__doc__ = doc
-        else:
-            cls.strip.__doc__ = doc
+        cls.strip.__doc__ = doc
 
     def strip(self, strip=0):
         #super()
@@ -2100,7 +2836,7 @@ class ID(ToFuObjectBase):
         return self._dall['Name']
     @property
     def NameLTX(self):
-        return r"$"+self.Name.replace('_','\_')+r"$"
+        return r"$" + self.Name.replace('_', '\_') + r"$"
     @property
     def Exp(self):
         return self._dall['Exp']
@@ -2385,7 +3121,7 @@ class DChans(object):
             size.append(ss)
         nch = int(size[0])
         assert np.all([ss == nch for ss in size])
-        return fd, ch
+        return fd, nch
 
     def _todict(self):
         return self._dchans
@@ -2418,7 +3154,7 @@ class DChans(object):
             return ind
 
         lt0 = [list, tuple, np.ndarray]
-        lt1 = [str, int, float, np.int64, np.float64, bool]
+        lt1 = _NUMB + (bool,)
         C0 = log in ['any', 'all']
         C1 = type(log) in lt0 and all([ll in ['any', 'all'] for ll in log])
         assert C0 or C1, "Arg out is not valid ('any','all' or an iterable) !"
@@ -2482,11 +3218,16 @@ def get_valf(val, lrids, linds):
 
     else:
         assert type(val) is np.ndarray
-        val = val.squeeze()
+        if val.ndim > len(lrids) and val.ndim > ninds:
+            val = np.atleast_1d(np.squeeze(val))
         ndim = val.ndim
-        assert ndim >= len(lrids)
-        assert len(lrids) >= ninds
-        assert ndim >= ninds
+        c0 = ndim >= len(lrids) and len(lrids) >= ninds and ndim >= ninds
+        if not c0:
+            msg = "Wrong dimension / shape / references!\n"
+            msg += "    val.ndim  : {}\n".format(ndim)
+            msg += "    lrids     : {}\n".format(str(lrids))
+            msg += "    len(linds): {}\n".format(ninds)
+            raise Exception(msg)
 
         if ndim == ninds:
             if ndim == 1:
@@ -2560,17 +3301,21 @@ def get_ind_frompos(Type='x', ref=None, ref2=None, otherid=None, indother=None):
                     def func(val, ind0=None, ref=ref):
                         return np.nanargmin(np.abs(ref-val[0]))
                 else:
-                    def func(val, ind0=None, refb=refb):
+                    def func(val, ind0=None, ref=ref):
                         return np.nanargmin(np.abs(ref-val[1]))
 
             else:
-                refb = 0.5*(ref[1:]+ref[:-1])
-                if Type == 'x':
-                    def func(val, ind0=None, refb=refb):
-                        return np.digitize([val[0]], refb)[0]
+                if ref.size == 1:
+                    def func(val, ind0=None):
+                        return 0
                 else:
-                    def func(val, ind0=None, refb=refb):
-                        return np.digitize([val[1]], refb)[0]
+                    refb = 0.5*(ref[1:]+ref[:-1])
+                    if Type == 'x':
+                        def func(val, ind0=None, refb=refb):
+                            return np.digitize([val[0]], refb)[0]
+                    else:
+                        def func(val, ind0=None, refb=refb):
+                            return np.digitize([val[1]], refb)[0]
         elif indother is None:
             assert ref.ndim == 2
             if np.any(np.isnan(ref)):
@@ -2773,7 +3518,7 @@ class KeyHandler_mpl(object):
             c2 = all([s in v.keys() for s in ls])
             if not (c0 and c1 and c2):
                 raise Exception(cls._msgdobj)
-            assert type(v['nMax']) in [int,np.int64]
+            assert type(v['nMax']) in _INT
             assert type(v['key']) is str
             assert v['defax'] in dax.keys()
         lg = sorted(list(dgroup.keys()))
@@ -3277,8 +4022,8 @@ class KeyHandler_mpl(object):
 
         # Check axes is relevant and toolbar not active
         c_activeax = 'fix' not in self.dax[event.inaxes].keys()
-        c_toolbar = self.can.manager.toolbar._active in [None,False]
-        if not all([c_activeax,c_toolbar]):
+        c_toolbar = not self.can.manager.toolbar.mode
+        if not all([c_activeax, c_toolbar]):
             return
 
         # Set self.dcur
@@ -3337,8 +4082,8 @@ class KeyHandler_mpl(object):
     def mouserelease(self, event):
         msg = "Make sure you release the mouse button on an axes !"
         msg += "\n Otherwise the background plot cannot be properly updated !"
-        c0 = self.can.manager.toolbar._active == 'PAN'
-        c1 = self.can.manager.toolbar._active == 'ZOOM'
+        c0 = 'pan' in self.can.manager.toolbar.mode.lower()
+        c1 = 'zoom' in self.can.manager.toolbar.mode.lower()
 
         if c0 or c1:
             ax = self.curax_panzoom
@@ -3353,7 +4098,7 @@ class KeyHandler_mpl(object):
 
         lkey = event.key.split('+')
 
-        c0 = self.can.manager.toolbar._active is not None
+        c0 = self.can.manager.toolbar.mode != ''
         c1 = len(lkey) not in [1,2]
         c2 = [ss not in self.dkeys.keys() for ss in lkey]
         if c0 or c1 or any(c2):

@@ -141,8 +141,7 @@ def _Struct_plot_format(ss, proj='all', **kwdargs):
     return dout
 
 
-
-def Struct_plot(lS, lax=None, proj='all', element=None, dP=None,
+def Struct_plot(lS, lax=None, proj=None, element=None, dP=None,
                 dI=None, dBs=None, dBv=None,
                 dVect=None, dIHor=None, dBsHor=None, dBvHor=None,
                 Lim=None, Nstep=None, dLeg=None, indices=False,
@@ -161,6 +160,8 @@ def Struct_plot(lS, lax=None, proj='all', element=None, dP=None,
         axP          The plt.Axes instance on which the poloidal plot was performed
         axT          The plt.Axes instance on which the toroidal plot was performed
     """
+    if proj is None:
+        proj = 'all'
     proj = proj.lower()
     if Test:
         msg = "Arg proj must be in ['cross','hor','all','3d'] !"
@@ -229,7 +230,7 @@ def Struct_plot(lS, lax=None, proj='all', element=None, dP=None,
     if tit != False:
         lax[0].figure.suptitle(tit)
 
-    if not dLeg is None:
+    if dLeg not in [None, False]:
         lax[0].legend(**dLeg)
     if draw:
         lax[0].relim()
@@ -500,7 +501,7 @@ def _Plot_3D_plt_Ves(V, ax=None, Elt='P', Lim=None,
                 Y = np.dot(V.Poly_closed[0:1,:].T,np.ones((1,Nstep)))
                 Z = np.dot(V.Poly_closed[1:2,:].T,np.ones((1,Nstep)))
             ax.plot_surface(X,Y,Z, label=V.Id.NameLTX, **Pdict)
-        proxy = plt.Rectangle((0,0),1,1, fc=Pdict['color'])
+        proxy = plt.Rectangle((0, 0), 1, 1, fc=Pdict['color'])
         handles.append(proxy)
         labels.append(V.Id.NameLTX)
     return ax
@@ -644,7 +645,7 @@ def Plot_Impact_3DPoly(T, Leg="", ax=None, Ang=_def.TorPAng,
     if ax is None:
         ax = _def.Plot_Impact_DefAxes('3D', fs=fs, wintit=wintit)
     handles, labels = ax.get_legend_handles_labels()
-    if isinstance(T,Ves):
+    if T.Id.Cls == "Ves":
         Leg = T.Id.NameLTX
         Theta, pP, pN = T._Imp_EnvTheta, T._Imp_EnvMinMax[0,:], T._Imp_EnvMinMax[1,:]
     else:
@@ -692,13 +693,15 @@ def Plot_Impact_3DPoly(T, Leg="", ax=None, Ang=_def.TorPAng,
 
 def Config_phithetaproj_dist(config, refpt, dist, indStruct,
                              distonly=False,
-                             cmap=None, vmin=None, vmax=None,
+                             cmap=None, vmin=None, vmax=None, invertx=None,
                              ax=None, fs=None, cbck=(0.8,0.8,0.8,0.8),
                              tit=None, wintit=None, legend=None, draw=None):
     if cmap is None:
         cmap = 'touch'
     lS = config.lStruct
     indsu = np.unique(indStruct)
+    if invertx is None:
+        invertx = True
 
     # set extent
     ratio = refpt[0] / np.nanmin(dist)
@@ -745,6 +748,8 @@ def Config_phithetaproj_dist(config, refpt, dist, indStruct,
             # labels.append( '%s_%s'%(lS[ii].Id.Cls, lS[ii].Id.Name) )
         # dax['cross'][0].legend(handles, labels, frameon=False,
                                # bbox_to_anchor=(1.01,1.), loc=2, borderaxespad=0.)
+    if invertx is True:
+        dax['dist'][0].invert_xaxis()
 
     if draw:
         fig.canvas.draw()
@@ -752,7 +757,97 @@ def Config_phithetaproj_dist(config, refpt, dist, indStruct,
 
 
 
+############################################
+#       Solid angles - particles
+############################################
 
+
+def Config_plot_solidangle_map_particle(
+    config=None,
+    part_traj=None,
+    part_radius=None,
+    ptsRZ=None,
+    sang=None,
+    indices=None,
+    reseff=None,
+    vmin=None,
+    vmax=None,
+    scale=None,
+    fs=None,
+    dmargin=None,
+):
+
+    # ---------
+    # Prepare
+    npart = sang.shape[1]
+
+    if scale is None:
+        scale = 'lin'
+    if scale == 'log':
+        sang2 = np.full(sang.shape, np.nan)
+        indok = (~np.isnan(sang)) & (sang>0.)
+        sang2[indok] = np.log10(sang[indok])
+        sang = sang2
+
+    if vmin  is None:
+        vmin = min(0., np.nanmin(sang))
+    if vmax is None:
+        vmax = np.nanmax(sang)
+    if vmax is False:
+        vmax = None
+
+    if fs is None:
+        fs = (12, 6)
+    if dmargin is None:
+        dmargin = {
+            'left': 0.06, 'right': 0.95,
+            'bottom': 0.06, 'top': 0.85,
+            'wspace': 0.03, 'hspace': 0.1,
+        }
+
+    # -----------------
+    # reshape RZ
+    R = np.unique(ptsRZ[0, :])
+    Z = np.unique(ptsRZ[1, :])
+    dR2 = np.mean(np.diff(R))/2.
+    dZ2 = np.mean(np.diff(Z))/2.
+
+    shape = tuple([npart, Z.size, R.size])
+    sangmap = np.full(shape, np.nan)
+    for ii in range(sang.shape[0]):
+        iR = (R == ptsRZ[0, ii]).nonzero()[0][0]
+        iZ = (Z == ptsRZ[1, ii]).nonzero()[0][0]
+        sangmap[:, iZ, iR] = sang[ii, :]
+
+    extent = (R.min()-dR2, R.max()+dR2, Z.min()-dZ2, Z.max()+dZ2)
+
+    # -----------------
+    # plot
+    fig = plt.figure(figsize=fs)
+    gs = gridspec.GridSpec(1, npart, **dmargin)
+    dax = {}
+    sharex, sharey = None, None
+    for ii in range(npart):
+        k0 = f'map{ii}'
+        dax[k0] = fig.add_subplot(gs[0, ii], sharex=sharex, sharey=sharey)
+        dax[k0] = config.plot(lax=dax[k0], proj='cross', dLeg=False)
+        obj = dax[k0].imshow(
+            sangmap[ii, :, :],
+            origin='lower',
+            interpolation='nearest',
+            extent=extent,
+            vmin=vmin,
+            vmax=vmax,
+        )
+        dax[k0].set_title(f'radius = {part_radius[ii]}')
+        dax[k0].set_xlabel(r'$R$ (m)')
+        if ii == 0:
+            dax[k0].set_ylabel(r'$Z$ (m)')
+        if ii == 0:
+            sharex = dax[k0]
+            sharey = dax[k0]
+            dax[k0].set_aspect('equal')
+    return dax
 
 
 """
@@ -784,18 +879,13 @@ def _LOS_calc_InOutPolProj_Debug(config, Ds, us ,PIns, POuts,
     msg = '_LOS_calc_InOutPolProj - Debugging %s / %s pts'%(str(nP),str(nptstot))
     ax.set_title(msg)
     ax.plot(pts[0,:], pts[1,:], pts[2,:], c='k', lw=1, ls='-')
-    ax.plot(PIns[0,:],PIns[1,:],PIns[2,:], c='b', ls='None', marker='o', label=r"PIn")
-    ax.plot(POuts[0,:],POuts[1,:],POuts[2,:], c='r', ls='None', marker='x', label=r"POut")
-    #ax.legend(**_def.TorLegd)
+    # ax.plot(PIns[0,:],PIns[1,:],PIns[2,:],
+    #         c='b', ls='None', marker='o', label=r"PIn")
+    # ax.plot(POuts[0,:],POuts[1,:],POuts[2,:],
+    #         c='r', ls='None', marker='x', label=r"POut")
+    # ax.legend(**_def.TorLegd)
     if draw:
         ax.figure.canvas.draw()
-
-    msg = "\nDebugging %s / %s pts with no visibility:\n"%(str(nP),str(nptstot))
-    msg += "    D = %s\n"%str(Ds)
-    msg += "    u = %s\n"%str(us)
-    msg += "    PIn = %s\n"%str(PIns)
-    msg += "    POut = %s\n"%str(POuts)
-    print(msg)
 
 
 def _get_LLOS_Leg(GLLOS, Leg=None, ind=None, Val=None, Crit='Name', PreExp=None,
@@ -1254,7 +1344,7 @@ def _Plot_Sinogram_3D(L,ax=None,Leg ='', Ang='theta', AngUnit='rad',
 
 
 def Rays_plot_touch(cam, key=None, ind=None, quant='lengths', cdef=_cdef,
-                    invert=None, Bck=True, cbck=_cbck, Lplot='In',
+                    invert=None, Bck=True, cbck=_cbck, Lplot=None,
                     incch=[1,10], ms=4, cmap='touch', vmin=None, vmax=None,
                     fmt_ch='02.0f', labelpad=_labelpad, dmargin=None,
                     nchMax=_nchMax, lcch=_lcch, fs=None, wintit=None, tit=None,
@@ -1319,7 +1409,7 @@ def _Cam12D_plot_touch_init(fs=None, dmargin=None, fontsize=8,
         fs = (8.27,11.69)
     fig = plt.figure(facecolor=axCol,figsize=fs)
     if wintit != False:
-        fig.canvas.set_window_title(wintit)
+        fig.canvas.manager.set_window_title(wintit)
     if dmargin is None:
         dmargin = {'left':0.03, 'right':0.99,
                    'bottom':0.05, 'top':0.92,
@@ -1373,7 +1463,7 @@ def _Cam12D_plot_touch_init(fs=None, dmargin=None, fontsize=8,
 
 
 def _Cam12D_plottouch(cam, key=None, ind=None, quant='lengths', nchMax=_nchMax,
-                      Bck=True, lcch=_lcch, cbck=_cbck, Lplot='In',
+                      Bck=True, lcch=_lcch, cbck=_cbck, Lplot=None,
                       incch=[1,5], ms=4, plotmethod='imshow',
                       cmap=None, vmin=None, vmax=None,
                       fmt_ch='01.0f', invert=True, Dlab=None,
@@ -1462,7 +1552,7 @@ def _Cam12D_plottouch(cam, key=None, ind=None, quant='lengths', nchMax=_nchMax,
         if cmap == 'touch':
             cols = cam.get_touch_colors(dElt=dElt)
         else:
-            cols = np.tile(mpl.colors.to_rgba(cmap), (self.nRays,1)).T
+            cols = np.tile(mpl.colors.to_rgba(cmap), (cam.nRays, 1)).T
         cols[-1,:] = 1.-norm(data)
         cols = np.swapaxes(cols[:,indr.T], 0,2)
 

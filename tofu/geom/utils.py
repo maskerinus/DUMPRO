@@ -1,26 +1,22 @@
-# Built-in
+
+# Standard
 import sys
 import os
 import warnings
 import inspect
 
-# Common
+# Third-party
 import numpy as np
 
-# tofu
-import tofu
-try:
-    import tofu.geom._core as _core
-except Exception:
-    from . import _core
-
-
+# Local
+from . import _core
+from . import _def_config
 
 
 __all__ = ['coords_transform',
            'get_nIne1e2', 'get_X12fromflat',
            'compute_RaysCones',
-           'create_config',
+           'get_available_config', 'create_config',
            'create_CamLOS1D', 'create_CamLOS2D']
 
 
@@ -30,9 +26,11 @@ _dict_lexcept_key = []
 _lok = np.arange(0,9)
 _lok = np.array([_lok, _lok+10])
 
-_here = os.path.abspath(os.path.dirname(__file__))
-_root = tofu.__path__[0]
-_path_testcases = os.path.join(_root, 'geom', 'inputs')
+_path_testcases = os.path.join(os.path.dirname(__file__), 'inputs')
+
+_URL_TUTO = ('https://tofuproject.github.io/tofu/auto_examples/tutorials/'
+             + 'tuto_plot_create_geometry.html')
+
 
 ###########################################################
 #       COCOS
@@ -186,7 +184,7 @@ def get_X12fromflat(X12, x12u=None, nx12=None):
         nx1, nx2 = nx12
 
     Dx12 = (x1u[1]-x1u[0], x2u[1]-x2u[0])
-    ind = np.zeros((nx1,nx2),dtype=int)
+    ind = np.zeros((nx1,nx2),dtype=np.int64)
 
     indr = np.array([np.digitize(X12[0,:], 0.5*(x1u[1:]+x1u[:-1])),
                      np.digitize(X12[1,:], 0.5*(x2u[1:]+x2u[:-1]))])
@@ -237,8 +235,8 @@ def compute_RaysCones(Ds, us, angs=np.pi/90., nP=40):
 ###########################################################
 
 
-def _compute_VesPoly(R=2.4, r=1., elong=0., Dshape=0.,
-                    divlow=True, divup=True, nP=200):
+def _compute_VesPoly(R=None, r=None, elong=None, Dshape=None,
+                     divlow=None, divup=None, nP=None):
     """ Utility to compute three 2D (R,Z) polygons
 
     One represents a vacuum vessel, one an outer bumper, one a baffle
@@ -253,20 +251,27 @@ def _compute_VesPoly(R=2.4, r=1., elong=0., Dshape=0.,
 
     Parameters
     ----------
-    R:          int / float
+    R:          None / int / float
         Major radius used as a center of the vessel
-    r :         int / float
+        If None, defaults to 2.4
+    r :         None / int / float
         Minor radius of the vessel
-    elong:      int / float
+        If None, defaults to 1.
+    elong:      None / int / float
         Dimensionless elongation parameter in [-1;1]
-    Dshape:     int / float
+        If None, defaults to 0.
+    Dshape:     None / int / float
         Dimensionless parameter for the D-shape (in-out asymmetry) in [0;1]
-    divlow:     bool
+        If None, defaults to 0.
+    divlow:     None / bool
         Flag indicating whether to incude a lower divertor-like shape
-    divup:      bool
+        If None, defaults to True
+    divup:      None / bool
         Flag indicating whether to incude an upper divertor-like shape
-    nP :        int
+        If None, defaults to True
+    nP :        None / int
         Parameter specifying approximately the number of points of the vessel
+        If None, defaults to 200
 
     Return
     ------
@@ -277,6 +282,22 @@ def _compute_VesPoly(R=2.4, r=1., elong=0., Dshape=0.,
     pbaffle:    np.ndarray
         Closed (2,N) polygon defining the lower baffle
     """
+
+    # Check inputs
+    if R is None:
+        R = 2.4
+    if r is None:
+        r = 1.
+    if elong is None:
+        elong = 0.
+    if Dshape is None:
+        Dshape = 0.
+    if divlow is None:
+        divlow = True
+    if divup is None:
+        divup = True
+    if nP is None:
+        nP = 200
 
     # Basics (center, theta, unit vectors)
     cent = np.r_[R,0.]
@@ -388,7 +409,7 @@ def _compute_PinholeCam_checkformatinputs(P=None, F=0.1, D12=None, N12=100,
         assert hasattr(D12,'__iter__') and len(D12)==2
         D12 = np.asarray(D12).astype(float)
     if type(N12) in [int, float, np.int64, np.float64]:
-        N12 = np.array([N12,N12],dtype=int)
+        N12 = np.array([N12,N12],dtype=np.int64)
     else:
         assert hasattr(N12,'__iter__') and len(N12)==2
         N12 = np.asarray(N12).astype(int)
@@ -612,84 +633,283 @@ _comdoc2 = _comdoc.format('2','/ list',
 _compute_CamLOS2D_pinhole.__doc__ = _comdoc2
 
 
-
-###########################################################
+# #############################################################################
+# #############################################################################
 #       Fast creation of config
-###########################################################
+# #############################################################################
 
-_ExpWest = 'WEST'
 
-_dconfig = {'A1': {'Exp':_ExpWest,
-                   'Ves': ['V1']},
-            'A2': {'Exp':'ITER',
-                   'Ves': ['V0']},
-            'A3': {'Exp':_ExpWest,
-                   'PlasmaDomain': ['Sep']},
-            'B1': {'Exp':_ExpWest,
-                   'Ves': ['V2'],
-                   'PFC': ['BaffleV0', 'DivUpV1', 'DivLowITERV1']},
-            'B2': {'Exp':_ExpWest,
-                   'Ves': ['V2'],
-                   'PFC': ['BaffleV1', 'DivUpV2', 'DivLowITERV2',
-                           'BumperInnerV1', 'BumperOuterV1',
-                           'IC1V1', 'IC2V1', 'IC3V1']},
-            'B3': {'Exp':_ExpWest,
-                   'Ves': ['V2'],
-                   'PFC': ['BaffleV2', 'DivUpV3', 'DivLowITERV3',
-                           'BumperInnerV3', 'BumperOuterV3',
-                           'IC1V1', 'IC2V1', 'IC3V1',
-                           'LH1V1', 'LH2V1',
-                           'RippleV1', 'VDEV0']}}
+def _get_listconfig(
+    dconfig=None,
+    dconfig_shortcuts=None,
+    returnas=str
+):
+    """ Hidden function generating the config names table as a str or dict """
 
-def _create_config_testcase(config='A1', out='object',
-                            path=_path_testcases, dconfig=_dconfig):
-    """ Load the desired test case configuration
+    # Check inputs
+    if dconfig is None:
+        dconfig = _def_config._DCONFIG
+    if dconfig_shortcuts is None:
+        dconfig_shortcuts = _def_config._DCONFIG_SHORTCUTS
+    assert returnas in [dict, str]
 
-    Choose from one of the reference preset configurations:
-        {0}
+    # Get dict of configs
+    dc = {k0: [k0] + sorted([k1 for k1, v1 in dconfig_shortcuts.items()
+                             if v1 == k0])
+          for k0 in sorted(dconfig.keys())}
 
-    """.format('['+', '.join(dconfig.keys())+']')
-    assert all([type(ss) is str for ss in [config,path]])
-    assert type(dconfig) is dict
-    if not config in dconfig.keys():
-        msg = "Please a valid config, from one of the following:\n"
-        msg += "["+", ".join(dconfig.keys())+"+]"
+    # Return
+    if returnas is dict:
+        return dc
+    else:
+        l0 = np.max([len(k0) for k0 in dc.keys()] + [len('unique names')])
+        l1 = np.max([len(str(v0)) for v0 in dc.values()] + [len('shortcuts')])
+        msg = ("\n\t" + "unique names".ljust(l0) + "\tshortcuts"
+               + "\n\t" + "-"*l0 + " \t" + "-"*l1
+               + "\n\t- "
+               + "\n\t- ".join(["{}\t{}".format(k0.ljust(l0), v0)
+                                for k0, v0 in dc.items()]))
+        return msg
+
+
+def get_available_config(
+    dconfig=None,
+    dconfig_shortcuts=None,
+    verb=True,
+    returnas=False,
+):
+    """ Print a table showing all pre-defined config
+
+    Each pre-defined config in tofu can be called by its unique name or
+    by a series of shortcuts / alterantive names refereing to the same unique
+    name. this feature is useful for retro-compatibility and for making sure a
+    standard name always refers to the latest (most detailed) available version
+    of the geometry.
+
+    Can also return the table as str
+
+    No input arg needed:
+        >>> import tofu as tf
+        >>> tf.geom.utils.get_available_config()
+
+    """
+    msg = (
+        "A config is the geometry of a tokamak\n"
+        + "You can define your own"
+        + ", see online tutorial at:\n\t{}\n".format(_URL_TUTO)
+        + "tofu also also provides some pre-defined config ready to load\n"
+        + "They are available via their name or via shortcuts\n"
+        + _get_listconfig(dconfig=dconfig,
+                          dconfig_shortcuts=dconfig_shortcuts)
+        + "\n\n  => to get a pre-defined config, call for example:\n"
+        + "\tconfig = tf.geom.utils.create_config('ITER')\n"
+        + "\n => to also load coils add '-coils' to the config name, e.g.:\n"
+        + "\tconfig = tf.geom.utils.create_config('ITER-coils')"
+    )
+    if verb is True:
+        print(msg)
+    if returnas in [None, True, str]:
+        return msg
+
+
+def _create_config_testcase_check_inputs(
+    config=None,
+    path=None,
+    dconfig=None,
+    dconfig_shortcuts=None,
+    returnas=None,
+    strict=None,
+):
+    # config
+    if config is None:
+        config = _def_config._DEFCONFIG
+    if not isinstance(config, str):
+        msg = ("Arg config must be a str!\n"
+               + "\tProvided: {}".format(config))
+        raise Exception(msg)
+
+    # path
+    if path is None:
+        path = _path_testcases
+    if not isinstance(path, str) or not os.path.isdir(path):
+        msg = ("Arg path must be a valid path!\n"
+               + "\tProvided: {}".format(path))
         raise Exception(msg)
     path = os.path.abspath(path)
 
-    # Get file names for config
+    # dconfig
+    if dconfig is None:
+        dconfig = _def_config._DCONFIG
+    if not isinstance(dconfig, dict):
+        msg = ("Arg dconfig must be a dict!\n"
+               + "\tProvided: {}".format(dconfig))
+        raise Exception(msg)
+
+    # dconfig_shortcuts
+    if dconfig_shortcuts is None:
+        dconfig_shortcuts = _def_config._DCONFIG_SHORTCUTS
+    if not isinstance(dconfig_shortcuts, dict):
+        msg = ("Arg dconfig_shortcuts must be a dict!\n"
+               + "\tProvided: {}".format(dconfig_shortcuts))
+        raise Exception(msg)
+
+    # return
+    if returnas is None:
+        returnas = object
+    if returnas not in [object, dict]:
+        msg = ("Arg returnas must be either object or dict!\n"
+               + "\t-Provided: {}".format(returnas))
+        raise Exception(msg)
+
+    # strict
+    if strict is None:
+        strict = False
+    if not isinstance(strict, bool):
+        msg = ("Arg strict must be a bool!\n"
+               + "\t-Provided: {}".format(strict))
+        raise Exception(msg)
+    return config, path, dconfig, dconfig_shortcuts, returnas, strict
+
+
+def _create_config_testcase(
+    config=None,
+    path=None,
+    dconfig=None,
+    dconfig_shortcuts=None,
+    returnas=None,
+    strict=None,
+):
+    """ Load the desired test case configuration
+
+    Choose from one of the reference preset configurations (from dconfig)
+
+    """
+
+    # -----------
+    # Check input
+    (
+        config, path, dconfig,
+        dconfig_shortcuts,
+        returnas, strict,
+    ) = _create_config_testcase_check_inputs(
+        config=config,
+        path=path,
+        dconfig=dconfig,
+        dconfig_shortcuts=dconfig_shortcuts,
+        returnas=returnas,
+        strict=strict,
+     )
+
+    # --------------------------
+    # Check config is available
+    coils = 'coils' in config
+    if coils is True:
+        config = config.replace('-coils', '')
+    if config in dconfig.keys():
+        pass
+
+    elif config in dconfig_shortcuts.keys():
+        # Get corresponding config
+        config = dconfig_shortcuts[config]
+
+    else:
+        msg = ("\nThe provided config name is not valid.\n"
+               + get_available_config(verb=False, returnas=str)
+               + "\n\n  => you provided: {}\n".format(config))
+        raise Exception(msg)
+
+    # -------------------------
+    # Get file and build config
+
     lf = [f for f in os.listdir(path) if f[-4:]=='.txt']
     lS = []
-    lcls = sorted([k for k in dconfig[config].keys() if k!= 'Exp'])
+    # include / exclude coils
+    if coils is True:
+        lcls = sorted([kk for kk in dconfig[config].keys() if kk != 'Exp'])
+    else:
+        lcls = sorted([
+            kk for kk in dconfig[config].keys()
+            if kk != 'Exp' and 'Coil' not in kk
+        ])
+
     Exp = dconfig[config]['Exp']
+    dfail = {}
     for cc in lcls:
         for ss in dconfig[config][cc]:
-            ff = [f for f in lf
-                  if all([s in f for s in [cc,Exp,ss]])]
-            if not len(ff) == 1:
-                msg = "No / several matching files\n"
-                msg += "  Folder: %s\n"%path
-                msg += "    Criteria: [%s, %s]\n"%(cc,ss)
-                msg += "    Matching: "+"\n              ".join(ff)
-                raise Exception(msg)
-            pfe = os.path.join(path,ff[0])
-            obj = eval('_core.'+cc).from_txt(pfe, Name=ss, Type='Tor',
-                                             Exp=dconfig[config]['Exp'],
-                                             out=out)
-            if out not in ['object',object]:
-                obj = ((ss,{'Poly':obj[0], 'pos':obj[1], 'extent':obj[2]}),)
-            lS.append(obj)
-    if out == 'dict':
+            k0 = '{}_{}'.format(cc, ss)
+            ff = [
+                f for f in lf
+                if all([s in f for s in [cc, Exp, ss]])
+            ]
+            if len(ff) == 0:
+                msg = (
+                    "No matching files in {} ".format(path)
+                    + "for ['{}', '{}']".format(cc, ss)
+                )
+                dfail[k0] = msg
+                continue
+            elif len(ff) > 1:
+                # More demanding criterion
+                ssbis, Expbis = '_'+ss+'.txt', '_Exp'+Exp+'_'
+                ff = [fff for fff in ff if ssbis in fff and Expbis in fff]
+                if len(ff) == 0:
+                    msg = (
+                        "No matching files in {} ".format(path)
+                        + "for ['{}', '{}', '{}']".format(cc, ssbis, Expbis)
+                    )
+                    dfail[k0] = msg
+                    continue
+                elif len(ff) > 1:
+                    msg = (
+                        "Many ({}) matching files in {} ".format(len(ff), path)
+                        + "for ['{}', '{}', '{}']".format(cc, ssbis, Expbis)
+                    )
+                    dfail[k0] = msg
+                    continue
+
+            pfe = os.path.join(path, ff[0])
+            try:
+                obj = eval('_core.'+cc).from_txt(
+                    pfe, Name=ss, Type='Tor',
+                    Exp=dconfig[config]['Exp'],
+                    returnas=returnas,
+                )
+                if returnas not in ['object', object]:
+                    obj = ((
+                        ss, {'Poly': obj[0], 'pos': obj[1], 'extent': obj[2]}
+                    ),)
+                lS.append(obj)
+            except Exception as err:
+                msg = "Error loading: {}".format(str(err))
+                dfail[k0] = msg
+                continue
+
+    if len(dfail) > 0:
+        lstr = ['\t- {}: {}'.format(k0, v0) for k0, v0 in dfail.items()]
+        msg = (
+            "The following structures could not be loaded:\n"
+            + "\n".join(lstr)
+        )
+        if strict is True or len(lS) == 0:
+            raise Exception(msg)
+        else:
+            warnings.warn(msg)
+
+    if returnas is dict:
         conf = dict([tt for tt in lS])
     else:
         conf = _core.Config(Name=config, Exp=dconfig[config]['Exp'], lStruct=lS)
     return conf
 
-def create_config(case=None, Exp='Dummy', Type='Tor',
-                  Lim=None, Bump_posextent=[np.pi/4., np.pi/4],
-                  R=2.4, r=1., elong=0., Dshape=0.,
-                  divlow=True, divup=True, nP=200,
-                  out='object', SavePath='./', path=_path_testcases):
+
+def create_config(
+    case=None, Exp='Dummy', Type='Tor',
+    Lim=None, Bump_posextent=[np.pi/4., np.pi/4],
+    R=None, r=None, elong=None, Dshape=None,
+    divlow=None, divup=None, nP=None,
+    returnas=None, strict=None,
+    SavePath='./', path=_path_testcases,
+):
     """ Create easily a tofu.geom.Config object
 
     In tofu, a Config (short for geometrical configuration) refers to the 3D
@@ -734,6 +954,18 @@ def create_config(case=None, Exp='Dummy', Type='Tor',
         FLag indicating whether to return:
             - 'dict'  : the polygons as a dictionary of np.ndarrays
             - 'object': the configuration as a tofu.geom.Config instance
+    returnas:   object / dict
+        Flag indicating whether to return the config as:
+            - object: a Config instance
+            - dict: a dict of Struct instances
+    strict:     bool
+        Flag indicating whether to raise an error if a Struct cannot be loaded
+            Otherwise only raises a warning
+    path:       str
+        Absolute path where to find the test case data
+    SavePath:   str
+        The default path used for saving Struct and Config objects returned by
+        the routine.
 
     Return
     ------
@@ -743,13 +975,34 @@ def create_config(case=None, Exp='Dummy', Type='Tor',
             - a dictionary of the polygons and their pos/extent (if any)
     """
 
-    if case is not None:
-        conf = _create_config_testcase(config=case, out=out, path=path)
-    else:
-        poly, pbump, pbaffle = _compute_VesPoly(R=R, r=r, elong=elong, Dshape=Dshape,
-                                                divlow=divlow, divup=divup, nP=nP)
+    lp = [R, r, elong, Dshape, divlow, divup, nP]
+    lpstr = '[R, r, elong, Dshape, divlow, divup, nP]'
+    lc = [case is not None,
+          any([pp is not None for pp in lp])]
+    if np.sum(lc) > 1:
+        msg = ("Please provide either:\n"
+               + "\t- case: the name of a pre-defined config\n"
+               + "\t- geometrical parameters {}\n\n".format(lpstr))
+        raise Exception(msg)
+    elif not any(lc):
+        msg = get_available_config(verb=False, returnas=str)
+        raise Exception(msg)
 
-        if out=='dict':
+    # Get config, either from known case or geometrical parameterization
+    if case is not None:
+        conf = _create_config_testcase(
+            config=case,
+            path=path,
+            returnas=returnas,
+            strict=strict,
+        )
+    else:
+        poly, pbump, pbaffle = _compute_VesPoly(R=R, r=r,
+                                                elong=elong, Dshape=Dshape,
+                                                divlow=divlow, divup=divup,
+                                                nP=nP)
+
+        if returnas == 'dict':
             conf = {'Ves':{'Poly':poly},
                     'Baffle':{'Poly':pbaffle},
                     'Bumper':{'Poly':pbump,
@@ -801,8 +1054,38 @@ _dcam = {'V1':       {'P':_P1, 'F':_F, 'D12':_D12, 'nIn':_nIn1, 'N12':[1,1]},
          'testV': {'P':_P, 'F':_testF, 'D12':_D12, 'nIn':_nIn,'N12':[1600,625]}}
 
 
+_createCamstr = """
+    Create a pinhole CamLOS{0}D
 
-_createCamstr = """ Create a pinhole CamLOS{0}D
+    Typical use case:
+        >>> import tofu as tf
+        >>> conf = tf.load_config('WEST')
+        >>> cam1d = tf.geom.utils.create_CamLOS1D(
+            pinhole=[3., 0., 0.],       # pinhole position [X, Y, Z] [m]
+            focal=0.1,                  # pinhole-sensors distance [m]
+            sensor_nb=100,              # number of sensors on sensor plane
+            sensor_size=0.1,            # size of sensor plane [m]
+            orientation=[np.pi, 0., 0.],# 3 angles orienting whole camera [rad]
+            config=conf,                # configuration (for computing LOS)
+            Etendues=None,              # Etendues (optional)
+            Surfaces=None,              # Surfaces (optional) [m^2]
+            Exp='WEST',                 # Experiment
+            Diag='Bolo',                # Diagnostic
+            Name='Cam1',                # Name of this particular camera
+        )
+        >>> cam2d = tf.geom.utils.create_CamLOS2D(
+            pinhole=[3., 0., 0.],       # pinhole position [X, Y, Z] [m]
+            focal=0.1,                  # pinhole-sensors distance [m]
+            sensor_nb=[100, 100],       # number of sensors on sensor plane
+            sensor_size=[0.1, 0.1],     # size of sensor plane [m]
+            orientation=[np.pi, 0., 0.],# 3 angles orienting whole camera [rad]
+            config=conf,                # configuration (for computing LOS)
+            Etendues=None,              # Etendues (optional)
+            Surfaces=None,              # Surfaces (optional) [m^2]
+            Exp='WEST',                 # Experiment
+            Diag='Bolo',                # Diagnostic
+            Name='Cam1',                # Name of this particular camera
+        )
 
     In tofu, a CamLOS is a camera described as a set of Lines of Sight (LOS),
     as opposed to a Cam, where the Volume of Sight (VOS) of all pixels are
@@ -821,9 +1104,9 @@ _createCamstr = """ Create a pinhole CamLOS{0}D
     Here, you simply need to provide, either:
         - the name of a standard test case
         - a set of geometrical parameters:
-            - P: pinhole, throught the camera axis passes
-            - F: focal length
-            - D12 : dimensiosn perpendicular to the camera axis
+            - pinhole: throught which the camera axis passes
+            - focal: distance between pinhole and sensor plane
+            - size: dimensions of the sensor planendicular to the camera axis
             - N12 : number of pixels (LOS)
             - angs: 3 angles defining the orientation of the camera
 
@@ -839,7 +1122,7 @@ _createCamstr = """ Create a pinhole CamLOS{0}D
 
     Return
     ------
-                """
+    """
 
 _createCamerr = """ Arg out, specifying the output, must be either:
         - object   : return a tofu object
@@ -847,67 +1130,235 @@ _createCamerr = """ Arg out, specifying the output, must be either:
         - 'pinhole': return the starting points (D), pinhole (P) and the coordinates of D in the camera frame
         """
 
-def _create_CamLOS(case=None, nD=1, Etendues=None, Surfaces=None,
-                   dchans=None, Exp=None, Diag=None, Name=None, color=None,
-                   P=None, F=0.1, D12=0.1, N12=100, method=None,
-                   angs=[-np.pi,0.,0.], nIn=None, VType='Tor', dcam=_dcam,
-                   defRY=None, Lim=None, config=None, out=object,
-                   SavePath='./'):
-    assert nD in [1,2]
-    if not out in [object,'object','Du','dict',dict]:
-        msg = _createCamerr.format('1')
+
+def _create_CamLOS_check_inputs(
+    case=None,
+    pinhole=None,
+    P=None,         # Deprecated
+    focal=None,
+    F=None,         # Deprecated
+    sensor_nb=None,
+    N12=None,       # Deprecated
+    sensor_size=None,
+    D12=None,       # Deprecated
+    orientation=None,
+    angs=None,      # Deprecated
+    etendues=None,
+    Etendues=None,  # Deprecated
+    surfaces=None,
+    Surfaces=None,  # Deprecated
+    config=None,
+    Name=None,
+    nD=None,
+    nIn=None,
+    VType='Tor',
+    defRY=None,
+    Lim=None,
+    returnas=object,
+):
+
+    # D
+    if nD is None:
+        nD = 1
+    if nD not in [1, 2]:
+        msg = (
+            """
+            Arg nD must be 1 or 2
+              You provided:
+            {}
+            """.format(nD)
+        )
         raise Exception(msg)
 
+    # config
     if config is not None:
         Lim = config.Lim
         VType = config.Id.Type
         lS = config.lStructIn
-        if len(lS)==0:
+        if len(lS) == 0:
             lS = config.lStruct
         defRY = np.max([ss.dgeom['P1Max'][0] for ss in lS])
 
     # Get parameters for test case if any
     if case is not None and nD == 2:
         if case not in dcam.keys():
-            msg = "%s is not a known test case !\n"
-            msg += "Available test cases include:\n"
-            msg += "    " + str(list(dcam.keys()))
+            msg = (
+                """
+                {} is not a known test case!\n"
+                Available test cases include:\n"
+                {}
+                """.format(
+                    case,
+                    '\t- ' + '\n\t- '.join(sorted(dcam.keys()))
+                )
+            )
             raise Exception(msg)
 
         # Extract pinhole, focal length, width, nb. of pix., unit vector
-        P, F = dcam[case]['P'], dcam[case]['F']
-        D12, N12, nIn = dcam[case]['D12'], dcam[case]['N12'], dcam[case]['nIn']
+        pinhole, focal = dcam[case]['P'], dcam[case]['F']
+        size, npixels = dcam[case]['D12'], dcam[case]['N12']
+        nIn = dcam[case]['nIn']
         nIn = nIn / np.linalg.norm(nIn)
 
         # Compute the LOS starting points and unit vectors
-        nD, VType, Lim, angs = 2, 'Tor', None, None
+        nD, VType, Lim, angles = 2, 'Tor', None, None
         Name = case
 
-    kwdargs = dict(P=P, F=F, D12=D12, N12=N12, angs=angs, nIn=nIn,
-                   VType=VType, defRY=defRY, Lim=Lim)
-    if nD == 1:
-        Ds, P, d2 = _compute_CamLOS1D_pinhole(**kwdargs)
-    else:
-        Ds, P, d1, d2, indflat2img, indimg2flat = _compute_CamLOS2D_pinhole(**kwdargs)
+    # Deprecated args
+    dprecate = {
+        'pinhole': [pinhole, P, 'P'],
+        'focal': [focal, F, 'F'],
+        'sensor_size': [sensor_size, D12, 'D12'],
+        'sensor_nb': [sensor_nb, N12, 'N12'],
+        'orientation': [orientation, angs, 'angs'],
+        'etendues': [etendues, Etendues, 'Etendues'],
+        'surfaces': [surfaces, Surfaces, 'Surfaces'],
+    }
+    ldprec = sorted([
+        (ss, '{}  ->  {}'.format(vv[2], ss)) for ss, vv in dprecate.items()
+        if vv[1] is not None
+    ])
+    if len(ldprec) > 0:
+        msg = (
+            """
+    The following arguments (left column) are deprecated:
+    {}
+    Please use the new forms (right column)
+    They are equivalent, but more explicit
+    Old forms will not work in future versions
+            """.format(
+                '\t- ' + '\n\t- '.join([ll[1] for ll in ldprec]),
+            )
+        )
+        warnings.warn(msg, DeprecationWarning)
 
-    if out in ['dict',dict]:
-        dout = {'D':Ds, 'pinhole':P}
-        if nD==2:
-            dout.update({'x1':d1,'x2':d2,
-                         'indflat2img':indflat2img, 'indimg2flat':indimg2flat})
+        for ss, _ in ldprec:
+            if dprecate[ss][0] is None:
+                dprecate[ss][0] = dprecate[ss][1]
+        pinhole = dprecate['pinhole'][0]
+        focal = dprecate['focal'][0]
+        sensor_size = dprecate['sensor_size'][0]
+        sensor_nb = dprecate['sensor_nb'][0]
+        orientation = dprecate['orientation'][0]
+
+    # returnas
+    c0 = returnas in ['Du', dict, object]
+    if not c0:
+        msg = (
+            """
+            Arg returnas must be:
+                - 'Du': return tuple (D, us)
+                - dict: return a dict
+                - object: return a tofu instance
+            You provided:
+                {}
+            """.format(returnas)
+        )
+        raise Exception(msg)
+
+    # Return
+    out = [
+        nD, Lim, VType, defRY,
+        pinhole, focal, sensor_size, sensor_nb, orientation, nIn, Name,
+        etendues, surfaces,
+    ]
+
+    return out
+
+
+def _create_CamLOS(
+    case=None,
+    pinhole=None,
+    P=None,         # Deprecated
+    focal=None,
+    F=None,         # Deprecated
+    sensor_nb=None,
+    N12=None,       # Deprecated
+    sensor_size=None,
+    D12=None,       # Deprecated
+    orientation=None,
+    angs=None,      # Deprecated
+    config=None,
+    Etendues=None,  # Deprecated
+    etendues=None,
+    Surfaces=None,  # Deprecated
+    surfaces=None,
+    Exp=None,
+    Diag=None,
+    Name=None,
+    nD=None,
+    dchans=None,
+    color=None,
+    method=None,
+    nIn=None,
+    VType='Tor',
+    dcam=_dcam,
+    defRY=None,
+    Lim=None,
+    returnas=object,
+    SavePath='./',
+):
+    # -------------
+    # Check inputs
+    (
+        nD, Lim, VType, defRY,
+        pinhole, focal, sensor_size, sensor_nb, orientation, nIn, Name,
+        etendues, surfaces,
+    ) = _create_CamLOS_check_inputs(
+        case=case,
+        pinhole=pinhole, P=P,
+        focal=focal, F=F,
+        sensor_nb=sensor_nb, N12=N12,
+        sensor_size=sensor_size, D12=D12,
+        orientation=orientation, angs=angs,
+        Etendues=Etendues, etendues=etendues,
+        Surfaces=Surfaces, surfaces=surfaces,
+        config=config,
+        Name=Name,
+        nD=nD,
+        nIn=nIn,
+        VType=VType,
+        defRY=defRY,
+        Lim=Lim,
+        returnas=returnas,
+    )
+
+    # -------------
+    # Create
+    kwdargs = dict(
+        P=pinhole, F=focal, D12=sensor_size, N12=sensor_nb, angs=orientation,
+        nIn=nIn, VType=VType, defRY=defRY, Lim=Lim,
+    )
+    if nD == 1:
+        Ds, pinhole, d2 = _compute_CamLOS1D_pinhole(**kwdargs)
+    else:
+        (Ds, pinhole, d1, d2,
+         indflat2img, indimg2flat) = _compute_CamLOS2D_pinhole(**kwdargs)
+
+    # -------------
+    # Return
+    if returnas is dict:
+        dout = {'D': Ds, 'pinhole': pinhole}
+        if nD == 2:
+            dout.update({
+                'x1': d1, 'x2': d2,
+                'indflat2img': indflat2img, 'indimg2flat': indimg2flat,
+            })
         return dout
 
-    elif out=='Du':
-        us = P[:,np.newaxis]-Ds
-        us = us / np.sqrt(np.sum(us**2,axis=0))[np.newaxis,:]
+    elif returnas == 'Du':
+        us = P[:, None] - Ds
+        us = us / np.sqrt(np.sum(us**2, axis=0))[None, :]
         return Ds, us
 
     else:
         cls = eval('_core.CamLOS{0:01.0f}D'.format(nD))
-        cam = cls(Name=Name, Exp=Exp, Diag=Diag,
-                  dgeom={'pinhole':P, 'D':Ds}, method=method,
-                  Etendues=Etendues, Surfaces=Surfaces, dchans=dchans,
-                  color=color, config=config, SavePath=SavePath)
+        cam = cls(
+            Name=Name, Exp=Exp, Diag=Diag,
+            dgeom={'pinhole': pinhole, 'D': Ds}, method=method,
+            Etendues=etendues, Surfaces=surfaces, dchans=dchans,
+            color=color, config=config, SavePath=SavePath
+        )
         return cam
 
 

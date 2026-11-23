@@ -1,6 +1,8 @@
+# cython: language_level=3
 # cython: boundscheck=False
 # cython: wraparound=False
 # cython: cdivision=True
+# cython: initializedcheck=False
 #
 ################################################################################
 # Utility functions for basic geometry :
@@ -8,6 +10,7 @@
 #   - cythonization of matplotlib path functions (is point in a path?)
 #   - cythonization of some numpy functions (hypotenus, tile, sum)
 ################################################################################
+from libc.stdint cimport int64_t
 cimport cython
 from cpython.array cimport array, clone
 
@@ -17,15 +20,7 @@ from cpython.array cimport array, clone
 # Values defined in the *.pyx file
 cdef double _VSMALL
 cdef double _SMALL
-
-cdef extern from "_fast_sum.c":
-    void sum_rows_blocks(double *orig, double *out, int n_rows, int n_cols) nogil
-
-cdef extern from "_fast_sum.c":
-    void sum_par_mat(double *orig, double *out, int n_rows, int n_cols) nogil
-
-cdef extern from "_fast_sum.c":
-    double sum_par_one_row(double *orig, int n_rows) nogil
+cdef double _TWOPI
 
 # ==============================================================================
 # == Redifinition of functions
@@ -77,8 +72,9 @@ cdef void compute_dist_pt_vec(const double pt0, const double pt1,
                               const double[:, ::1] vec,
                               double* dist) nogil
 
-cdef void compute_dist_vec_vec(const double[:, ::1] vec1, const int npts1,
-                               const double[:, ::1] vec2, const int npts2,
+cdef void compute_dist_vec_vec(const int npts1, const int npts2,
+                               const double[:, ::1] vec1,
+                               const double[:, ::1] vec2,
                                double[:, ::1] dist) nogil
 
 cdef double compute_norm(const double[3] vec) nogil
@@ -107,11 +103,4 @@ cdef void compute_diff_div(const double[:, ::1] vec1,
 # ==============================================================================
 # == Matrix sum (np.sum)
 # ==============================================================================
-cdef void sum_by_rows(double *orig, double *out,
-                      int n_rows, int n_cols) nogil
-
-cdef void sum_naive_rows(double* orig, double* out,
-                         int n_rows, int n_cols) nogil
-cdef double sum_naive(double* orig, int n_cols) nogil
-
-cdef long sum_naive_int(long* orig, int n_cols) nogil
+cdef int64_t sum_naive_int(int64_t* orig, int n_cols) nogil

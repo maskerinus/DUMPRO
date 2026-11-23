@@ -1,77 +1,97 @@
+# cython: language_level=3
 # cython: boundscheck=False
 # cython: wraparound=False
 # cython: initializedcheck=False
 # cython: cdivision=True
-#
+
+
 # -- Python libraries imports --------------------------------------------------
-import sys
 from warnings import warn
 import numpy as np
 import scipy.integrate as scpintg
 from matplotlib.path import Path
-if sys.version[0]=='3':
-    from inspect import signature as insp
-elif sys.version[0]=='2':
-    from inspect import getargspec as insp
-# -- Cython libraries imports --------------------------------------------------
+
+
+# -- cython libraries imports --------------------------------------------------
 from cpython cimport bool
 from cpython.array cimport array, clone
 from cython.parallel import prange
 from cython.parallel cimport parallel
+
+
 # -- C libraries imports -------------------------------------------------------
 cimport cython
 cimport numpy as np
-from libc.math cimport sqrt as Csqrt, ceil as Cceil, fabs as Cabs
-from libc.math cimport floor as Cfloor, round as Cround, log2 as Clog2
-from libc.math cimport cos as Ccos, acos as Cacos, sin as Csin, asin as Casin
-from libc.math cimport atan2 as Catan2, pi as Cpi
-from libc.math cimport NAN as Cnan
-from libc.math cimport INFINITY as Cinf
-from libc.math cimport isnan as Cisnan
+from libc.math cimport sqrt as c_sqrt, ceil as c_ceil, fabs as c_abs
+from libc.math cimport floor as c_floor, round as c_round
+from libc.math cimport cos as c_cos, sin as c_sin, asin as c_asin
+from libc.math cimport atan2 as c_atan2, pi as c_pi
+from libc.math cimport NAN as C_NAN
+from libc.math cimport INFINITY as C_INF
 from libc.stdlib cimport malloc, free
+from libc.stdint cimport int64_t
+# from libc.stdio cimport printf   # for debug
+
+# -- extra libraries imports --------------------------------------------------
+import Polygon as plg
+
+
 # -- ToFu library imports ------------------------------------------------------
-from _basic_geom_tools cimport _VSMALL, _SMALL
-cimport _basic_geom_tools as _bgt
-cimport _raytracing_tools as _rt
-cimport _distance_tools as _dt
-cimport _sampling_tools as _st
-cimport _vignetting_tools as _vt
+from ._basic_geom_tools cimport _VSMALL, _SMALL
+from ._basic_geom_tools cimport _TWOPI
+from . cimport _basic_geom_tools as _bgt
+from . cimport _raytracing_tools as _rt
+from . cimport _distance_tools as _dt
+from . cimport _sampling_tools as _st
+from . cimport _vignetting_tools as _vt
+from . import _openmp_tools as _ompt
+
 
 # == Exports ===================================================================
-__all__ = ['CoordShift',
-           "comp_dist_los_circle",
-           "comp_dist_los_circle_vec",
-           "comp_dist_los_vpoly",
-           "comp_dist_los_vpoly_vec",
-           "is_close_los_vpoly_vec",
-           "is_close_los_circle",
-           "is_close_los_circle_vec",
-           "which_los_closer_vpoly_vec",
-           "which_vpoly_closer_los_vec",
-           "LOS_sino_findRootkPMin_Tor",
-           'Poly_isClockwise', 'Poly_Order', 'Poly_VolAngTor',
-           'poly_area', "poly_area_and_barycenter",
-           'Sino_ImpactEnv', 'ConvertImpact_Theta2Xi',
-           '_Ves_isInside',
-           'discretize_line1d',
-           'discretize_segment2d', '_Ves_meshCross_FromInd',
-           'discretize_vpoly',
-           '_Ves_Vmesh_Tor_SubFromD_cython', '_Ves_Vmesh_Tor_SubFromInd_cython',
-           '_Ves_Vmesh_Lin_SubFromD_cython', '_Ves_Vmesh_Lin_SubFromInd_cython',
-           '_Ves_Smesh_Tor_SubFromD_cython', '_Ves_Smesh_Tor_SubFromInd_cython',
-           '_Ves_Smesh_TorStruct_SubFromD_cython',
-           '_Ves_Smesh_TorStruct_SubFromInd_cython',
-           '_Ves_Smesh_Lin_SubFromD_cython',
-           '_Ves_Smesh_Lin_SubFromInd_cython',
-           'LOS_Calc_PInOut_VesStruct',
-           "LOS_Calc_kMinkMax_VesStruct",
-           "LOS_isVis_PtFromPts_VesStruct",
-           "LOS_areVis_PtsFromPts_VesStruct",
-           'check_ff', 'LOS_get_sample', 'LOS_calc_signal',
-           'LOS_sino','integrate1d',
-           "triangulate_by_earclipping",
-           "vignetting",
-           "Dust_calc_SolidAngle"]
+
+__all__ = [
+    'coord_shift',
+    "comp_dist_los_circle",
+    "comp_dist_los_circle_vec",
+    "comp_dist_los_vpoly",
+    "comp_dist_los_vpoly_vec",
+    "is_close_los_vpoly_vec",
+    "is_close_los_circle",
+    "is_close_los_circle_vec",
+    "which_los_closer_vpoly_vec",
+    "which_vpoly_closer_los_vec",
+    "LOS_sino_findRootkPMin_Tor",
+    'Poly_isClockwise', 'Poly_VolAngTor',
+    'poly_area', "poly_area_and_barycenter",
+    'Sino_ImpactEnv', 'ConvertImpact_Theta2Xi',
+    '_Ves_isInside',
+    'discretize_line1d',
+    'discretize_segment2d', '_Ves_meshCross_FromInd',
+    'discretize_vpoly',
+    '_Ves_Vmesh_Tor_SubFromD_cython',
+    '_Ves_Vmesh_Tor_SubFromInd_cython',
+    '_Ves_Vmesh_Tor_SubFromD_cython_old',
+    '_Ves_Vmesh_Tor_SubFromInd_cython_old',
+    '_Ves_Vmesh_Lin_SubFromD_cython', '_Ves_Vmesh_Lin_SubFromInd_cython',
+    '_Ves_Smesh_Tor_SubFromD_cython', '_Ves_Smesh_Tor_SubFromInd_cython',
+    '_Ves_Smesh_TorStruct_SubFromD_cython',
+    '_Ves_Smesh_TorStruct_SubFromInd_cython',
+    '_Ves_Smesh_Lin_SubFromD_cython',
+    '_Ves_Smesh_Lin_SubFromInd_cython',
+    'LOS_Calc_PInOut_VesStruct',
+    "LOS_Calc_kMinkMax_VesStruct",
+    "LOS_isVis_PtFromPts_VesStruct",
+    "LOS_areVis_PtsFromPts_VesStruct",
+    'LOS_get_sample', 'LOS_calc_signal',
+    'LOS_sino', 'integrate1d',
+    "triangulate_by_earclipping_2d",
+    "vignetting",
+    "Dust_calc_SolidAngle",
+    "compute_solid_angle_noapertures",
+    "compute_solid_angle_apertures_light",
+    "compute_solid_angle_apertures_light_summed",
+    "compute_solid_angle_apertures_unitvectors",
+]
 
 
 ########################################################
@@ -79,92 +99,93 @@ __all__ = ['CoordShift',
 #       Coordinates handling
 ########################################################
 
-def CoordShift(Pts, In='(X,Y,Z)', Out='(R,Z)', CrossRef=None):
+
+def coord_shift(points, in_format='(X,Y,Z)',
+                out_format='(R,Z)',
+                cross_format=None):
     """ Check the shape of an array of points coordinates and/or converts from
     2D to 3D, 3D to 2D, cylindrical to cartesian...
     (CrossRef is an angle (Tor) or a distance (X for Lin))
     """
     cdef str str_ii
-    cdef long ncoords = Pts.shape[0]
-    cdef long npts
-    assert all([type(ff) is str and ',' in ff for ff in [In,Out]]), (
-        "Arg In and Out (coordinate format) must be comma-separated  !")
-    assert type(Pts) is np.ndarray and Pts.ndim in [1,2] and \
-        ncoords in (2,3), ("Points must be a 1D or 2D np.ndarray "
-                                "of 2 or 3 coordinates !")
-    okTypes = [int,float,np.int64,np.float64]
-    assert CrossRef is None or type(CrossRef) in okTypes, (
+    cdef int64_t ncoords = points.shape[0]
+    cdef int64_t npts
+    assert all([type(ff) is str and ',' in ff
+                for ff in [in_format, out_format]]), (
+                        "Arg In and Out (coordinate format) "
+                        + "must be comma-separated  !")
+    assert type(points) is np.ndarray, "Points must be a np.ndarray "
+    assert points.ndim in [1, 2], "Points must be a 1D or 2D np.ndarray"
+    assert ncoords in (2,3), ("Points must be a 1D or 2D np.ndarray "
+                              "of 2 or 3 coordinates !")
+    ok_types = [int,float,np.int64,np.float64]
+    assert cross_format is None or type(cross_format) in ok_types, (
         "Arg CrossRef must be a float !")
 
     # Pre-format inputs
-    In, Out = In.lower(), Out.lower()
+    in_format, out_format = in_format.lower(), out_format.lower()
 
     # Get order
-    Ins = In.replace('(','').replace(')','').split(',')
-    Outs = Out.replace('(','').replace(')','').split(',')
-    # TODO: @DV > it looks to me that (x, r, phi) could be a valid in/out-put
-    # >>>>> ajouter assert pour le moment
-    assert all([ss in ['x','y','z','r','phi'] for ss in Ins]), "Non-valid In!"
-    assert all([ss in ['x','y','z','r','phi'] for ss in Outs]), "Non-valid Out!"
-    InT = 'cyl' if any([ss in Ins for ss in ['r','phi']]) else 'cart'
-    OutT = 'cyl' if any([ss in Outs for ss in ['r','phi']]) else 'cart'
+    ins = in_format.replace('(', '').replace(')', '').split(',')
+    outs = out_format.replace('(', '').replace(')', '').split(',')
 
-    ndim = Pts.ndim
+    assert all([ss in ['x','y','z','r','phi'] for ss in ins]), "Non-valid In!"
+    assert all([ss in ['x','y','z','r','phi'] for ss in outs]), "Non-valid Out!"
+    in_type = 'cyl' if any([ss in ins for ss in ['r','phi']]) else 'cart'
+    out_type = 'cyl' if any([ss in outs for ss in ['r','phi']]) else 'cart'
+
+    ndim = points.ndim
     if ndim==1:
-        Pts = np.copy(Pts.reshape((ncoords,1)))
+        points = np.copy(points.reshape((ncoords, 1)))
 
     # Compute
-    if InT==OutT:
-        assert all([ss in Ins for ss in Outs])
+    if in_type==out_type:
+        assert all([ss in ins for ss in outs])
         pts = []
-        for str_ii in Outs:
+        for str_ii in outs:
             if str_ii=='phi':
-                pts.append(np.arctan2(np.sin(Pts[Ins.index(str_ii),:]),
-                                      np.cos(Pts[Ins.index(str_ii),:])))
+                pts.append(np.arctan2(np.sin(points[ins.index(str_ii), :]),
+                                      np.cos(points[ins.index(str_ii), :])))
             else:
-                pts.append(Pts[Ins.index(str_ii),:])
-    elif InT=='cart':
+                pts.append(points[ins.index(str_ii), :])
+    elif in_type=='cart':
         pts = []
-        for str_ii in Outs:
+        for str_ii in outs:
             if str_ii=='r':
-                assert all([ss in Ins for ss in ['x','y']])
-                pts.append(_bgt.compute_hypot(Pts[Ins.index('x'),:],
-                                              Pts[Ins.index('y'),:]))
+                assert all([ss in ins for ss in ['x','y']])
+                pts.append(_bgt.compute_hypot(points[ins.index('x'), :],
+                                              points[ins.index('y'), :]))
             elif str_ii=='z':
-                assert 'z' in Ins
-                pts.append(Pts[Ins.index('z'),:])
+                assert 'z' in ins
+                pts.append(points[ins.index('z'), :])
             elif str_ii=='phi':
-                if all([ss in Ins for ss in ['x','y']]):
-                    pts.append(np.arctan2(Pts[Ins.index('y'),:],
-                                          Pts[Ins.index('x'),:]))
-                elif CrossRef is not None:
-                    npts = Pts.shape[1]
-                    pts.append( CrossRef*np.ones((npts,)) )
+                if all([ss in ins for ss in ['x','y']]):
+                    pts.append(np.arctan2(points[ins.index('y'), :],
+                                          points[ins.index('x'), :]))
+                elif cross_format is not None:
+                    npts = points.shape[1]
+                    pts.append(cross_format * np.ones((npts,)))
                 else:
                     raise Exception("There is no phi value available !")
-                # TODO: @VZ > else... ? if Outs = (x, r, phi) ?
     else:
         pts = []
-        for str_ii in Outs:
+        for str_ii in outs:
             if str_ii=='x':
-                if all([ss in Ins for ss in ['r','phi']]) :
-                    # TODO : @VZ : and CrossRef is None ?
-                    # >>> ajouter un warning si crossref a ete defini
-                    pts.append(Pts[Ins.index('r'),:] *
-                               np.cos(Pts[Ins.index('phi'),:]))
-                elif CrossRef is not None:
-                    npts = Pts.shape[1]
-                    pts.append( CrossRef*np.ones((npts,)) )
+                if all([ss in ins for ss in ['r','phi']]) :
+                    pts.append(points[ins.index('r'), :] *
+                               np.cos(points[ins.index('phi'), :]))
+                elif cross_format is not None:
+                    npts = points.shape[1]
+                    pts.append(cross_format * np.ones((npts,)))
                 else:
                     raise Exception("There is no x value available !")
             elif str_ii=='y':
-                assert all([ss in Ins for ss in ['r','phi']])
-                pts.append(Pts[Ins.index('r'),:] *
-                           np.sin(Pts[Ins.index('phi'),:]))
+                assert all([ss in ins for ss in ['r','phi']])
+                pts.append(points[ins.index('r'), :] *
+                           np.sin(points[ins.index('phi'), :]))
             elif str_ii=='z':
-                assert 'z' in Ins
-                pts.append(Pts[Ins.index('z'),:])
-                # TODO : else....?
+                assert 'z' in ins
+                pts.append(points[ins.index('z'), :])
 
     # Format output
     pts = np.vstack(pts)
@@ -189,48 +210,78 @@ def CoordShift(Pts, In='(X,Y,Z)', Out='(R,Z)', CrossRef=None):
 ########################################################
 
 
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
+cdef _check_polygon_2d_counter_clockwise(
+    poly_x0=None,
+    poly_x1=None,
+):
+    """ Assumes non-closed polygon """
+
+    i0 = np.arange(0, poly_x0.size)
+    i1 = np.r_[np.arange(1, poly_x0.size), 0]
+    return np.sum((poly_x0[i1] - poly_x0[i0]) * (poly_x1[i1] + poly_x1[i0])) < 0
+
+
 def Poly_isClockwise(np.ndarray[double,ndim=2] Poly):
     """ Assuming 2D closed Poly !
-    TODO @LM :
     http://www.faqs.org/faqs/graphics/algorithms-faq/
-    A slightly faster method is based on the observation that it isn't
-    necessary to compute the area.  Find the lowest vertex (or, if
-    there is more than one vertex with the same lowest coordinate,
-    the rightmost of those vertices) and then take the cross product
-    of the edges fore and aft of it.  Both methods are O(n) for n vertices,
-    but it does seem a waste to add up the total area when a single cross
-    product (of just the right edges) suffices.  Code for this is
-    available at ftp://cs.smith.edu/pub/code/polyorient.C (2K).
+    Find the lowest vertex (or, if there is more than one vertex with
+    the same lowest coordinate, the rightmost of those vertices) and then
+    take the cross product of the edges before and after it.
+    Both methods are O(n) for n vertices, but it does seem a waste to add up
+    the total area when a single cross product (of just the right edges)
+    suffices.  Code for this is available at
+    ftp://cs.smith.edu/pub/code/polyorient.C (2K).
     """
     cdef double res
     cdef double[:,::1] mv_poly = np.ascontiguousarray(Poly)
     cdef int npts = mv_poly.shape[1]
-    cdef double[::1] mvx = mv_poly[0,:]
-    cdef double[::1] mvy = mv_poly[1,:]
-    cdef int idmin = _bgt.find_ind_lowerright_corner(mvx, mvy, npts)
-    cdef int idm1 = (idmin - 1) % npts
-    cdef int idp1 = (idmin + 1) % npts
+    cdef int ndim = mv_poly.shape[0]
+    cdef double[::1] mvx
+    cdef double[::1] mvy
+    cdef int idmin
+    cdef int idm1
+    cdef int idp1
+    cdef str err_msg = ""
+    # Checking that Poly wasn't given in the shape (npts, ndim)
+    if ndim > npts:
+        mv_poly = np.ascontiguousarray(Poly.T)
+        npts = mv_poly.shape[1]
+        ndim = mv_poly.shape[0]
+    mvx = mv_poly[0,:]
+    mvy = mv_poly[1,:]
+    # Getting index of lower right corner and its neighbors
+    idmin = _bgt.find_ind_lowerright_corner(mvx, mvy, npts)
+    idm1 = idmin - 1
+    idp1 = (idmin + 1) % npts
+    if idmin == 0 :
+        idm1 = npts - 2
+    # Computing area of lower right triangle
     res = mvx[idm1]  * (mvy[idmin] - mvy[idp1]) + \
           mvx[idmin] * (mvy[idp1]  - mvy[idm1]) + \
           mvx[idp1]  * (mvy[idm1]  - mvy[idmin])
+    if abs(res) < _VSMALL:
+        err_msg += ("In Poly_isClockwise : \n"
+                    + "   Found lowest right point at index : "
+                    + str(idmin)
+                    + ", of coordinates :" + str(mvx[idmin])
+                    + ", " + str(mvy[idmin]) + ".\n"
+                    + "   The two neighboring points are : "
+                    + str(idm1) + " and " + str(idp1) + ".")
+        raise Exception(err_msg) # not working
     return res < 0.
 
 
-def Poly_Order(np.ndarray[double,ndim=2] Poly, str order='C', Clock=False,
-               close=True, str layout='(cc,N)',
-               str layout_in=None, Test=True):
+def format_poly(np.ndarray[double,ndim=2] poly, str order='C', Clock=False,
+               close=True, Test=True):
     """
-    Return a polygon Poly as a np.ndarray formatted according to parameters
+    Return a polygon poly as a np.ndarray formatted according to parameters
 
     Parameters
     ----------
-        Poly    np.ndarray or list    Input polygon under from of (cc,N) or
-                or tuple              (N,cc) np.ndarray (where cc = 2 or 3, the
-                                      number of coordinates and N points), or
-                                      list or tuple of vertices
+        poly    np.ndarray or list    Input np.ndarray of shape (cc,N)
+                or tuple              (where cc = 2 or 3, the number of
+                                      coordinates and N points), or
+                                      list or tuple of vertices of a polygon
         order   str                   Flag indicating whether the output
                                       np.ndarray shall be C-contiguous ('C') or
                                       Fortran-contiguous ('F')
@@ -243,9 +294,6 @@ def Poly_Order(np.ndarray[double,ndim=2] Poly, str order='C', Clock=False,
                                       cating whether the output array shall be
                                       closed (True, ie: last point==first point)
                                       or not closed (False)
-        layout  str                   Flag indicating whether the output
-                                      np.ndarray shall be of shape '(cc,N)'
-                                      or '(N,cc)'
         Test    bool                  Flag indicating whether the inputs should
                                       be tested for conformity, default: True
 
@@ -253,50 +301,47 @@ def Poly_Order(np.ndarray[double,ndim=2] Poly, str order='C', Clock=False,
     -------
         poly    np.ndarray            Output formatted polygon
     """
+    cdef int ndim = poly.shape[0]
+    cdef int npts = poly.shape[1]
+
     if Test:
-        assert (2 in np.shape(Poly) or 3 in np.shape(Poly)), \
-          "Arg Poly must contain the 2D or 3D coordinates of at least 3 points!"
-        assert max(np.shape(Poly))>=3, ("Arg Poly must contain the 2D or 3D",
-                                        " coordinates of at least 3 points!")
+        assert (ndim == 2 or ndim == 3), \
+            ("Arg poly must contain the 2D or 3D coordinates of N points."
+             " And be shaped in the form (dim, N).")
+        assert poly.shape[1]>=3, ("Arg poly must contain the 2D or 3D",
+                                  " coordinates of at least 3 points!")
         assert order.lower() in ['c','f'], "Arg order must be in ['c','f']!"
         assert type(Clock) is bool, "Arg Clock must be a bool!"
         assert type(close) is bool, "Arg close must be a bool!"
-        assert layout.lower() in ['(cc,n)','(n,cc)'], \
-          "Arg layout must be in ['(cc,n)','(n,cc)']!"
-        assert layout_in is None or layout_in.lower() in ['(cc,n)','(n,cc)'],\
-          "Arg layout_in must be None or in ['(cc,n)','(n,cc)']!"
 
-    if np.shape(Poly)==(3,3):
-        assert not layout_in is None, \
-          ("Could not resolve the input layout of Poly because shape==(3,3)",
-           " Please specify if input is in '(cc,n)' or '(n,cc)' format!")
-        poly = np.array(Poly).T if layout_in.lower()=='(n,cc)' \
-           else np.array(Poly)
-    else:
-        poly = np.array(Poly).T if min(np.shape(Poly))==Poly.shape[1]\
-           else np.array(Poly)
-    if not np.allclose(poly[:,0],poly[:,-1], atol=_VSMALL):
+    # we close the poly if not closed
+    if not np.allclose(poly[:,0], poly[:,npts-1], atol=_VSMALL):
         poly = np.concatenate((poly,poly[:,0:1]),axis=1)
-    if poly.shape[0]==2 and not Clock is None:
-        if not Clock==Poly_isClockwise(poly):
-            poly = poly[:,::-1]
+        npts += 1 # we added a point
+
+    # verifying that poly is (counter)clockwise
+    if ndim==2 and not Clock is None:
+        try:
+            if not Clock==Poly_isClockwise(poly):
+                poly = poly[:,::-1]
+        except Exception as excp:
+            raise excp
+
+    # if we didn't want it close, we take out last point
     if not close:
-        poly = poly[:,:-1]
-    if layout.lower()=='(n,cc)':
-        poly = poly.T
-        # TODO : @LM @DV > seems strange to me that we order all polys
-        # in order "(cc,n)" and just last minute we look at what's actually
-        # asked
-        # >> ok
+        poly = poly[:,:npts-1]
+
+    # taking care of continuity
     poly = np.ascontiguousarray(poly) if order.lower()=='c' \
            else np.asfortranarray(poly)
+
     return poly
 
 
 def Poly_VolAngTor(np.ndarray[double,ndim=2,mode='c'] Poly):
-    # TODO : @LM > to check the formulas can they be optimized ?
-    cdef np.ndarray[double,ndim=1] Ri0 = Poly[0,:-1], Ri1 = Poly[0,1:]
-    cdef np.ndarray[double,ndim=1] Zi0 = Poly[1,:-1], Zi1 = Poly[1,1:]
+    cdef int npts = Poly.shape[1]
+    cdef np.ndarray[double,ndim=1] Ri0 = Poly[0,:npts-1], Ri1 = Poly[0,1:]
+    cdef np.ndarray[double,ndim=1] Zi0 = Poly[1,:npts-1], Zi1 = Poly[1,1:]
     cdef double V   =  np.sum((Ri0*Zi1 - Zi0*Ri1) * (Ri0+Ri1)) / 6.
     cdef double BV0 =  np.sum(0.5 * (Ri0*Zi1 - Zi0*Ri1) *
                               (Ri1**2 + Ri1*Ri0 + Ri0**2)) / (6.*V)
@@ -329,13 +374,14 @@ def poly_area_and_barycenter(double[:,::1] poly, int npts):
         p2[0] = poly[0,ii+1]
         p2[1] = poly[1,ii+1]
         a2 = p1[0]*p2[1] - p2[0]*p1[1]
-        cg[0] += (p1[0] + p2[0])*a2
-        cg[1] += (p1[1] + p2[1])*a2
+        cg_mv[0] += (p1[0] + p2[0])*a2
+        cg_mv[1] += (p1[1] + p2[1])*a2
     area = poly_area(poly, npts)
     inva6 = 1. / area / 6.
     cg[0] = cg[0] * inva6
     cg[1] = cg[1] * inva6
     return cg, area
+
 
 """
 ###############################################################################
@@ -343,6 +389,7 @@ def poly_area_and_barycenter(double[:,::1] poly, int npts):
                     Sinogram specific
 ###############################################################################
 """
+
 
 def Sino_ImpactEnv(np.ndarray[double,ndim=1] RZ,
                    np.ndarray[double,ndim=2] Poly, int NP=50, Test=True):
@@ -366,7 +413,7 @@ def Sino_ImpactEnv(np.ndarray[double,ndim=1] RZ,
     if Test:
         assert RZ.size==2, 'Arg RZ should be a (2,) np.ndarray!'
         assert Poly.shape[0]==2, 'Arg Poly should be a (2,N) np.ndarray!'
-    cdef int NPoly = Poly.shape[1]
+
     # Theta sampling and unit vector
     theta = np.linspace(0.,np.pi,NP,endpoint=True)
     vect = np.array([np.cos(theta), np.sin(theta)])
@@ -417,6 +464,7 @@ def ConvertImpact_Theta2Xi(theta, pP, pN, sort=True):
 ########################################################
 #       isInside
 ########################################################
+
 
 def _Ves_isInside(double[:, ::1] pts, double[:, ::1] ves_poly,
                   double[:, ::1] ves_lims=None, int nlim=0,
@@ -471,8 +519,8 @@ def _Ves_isInside(double[:, ::1] pts, double[:, ::1] ves_poly,
 #
 # ==============================================================================
 def discretize_line1d(double[::1] LMinMax, double dstep,
-                       DL=None, bint Lim=True,
-                       str mode='abs', double margin=_VSMALL):
+                      DL=None, bint Lim=True,
+                      str mode='abs', double margin=_VSMALL):
     """
     Discretize a 1D segment LMin-LMax. If `mode` is "abs" (absolute), then the
     segment will be discretized in cells each of size `dstep`. Else, if `mode`
@@ -514,45 +562,26 @@ def discretize_line1d(double[::1] LMinMax, double dstep,
     cdef int mode_num
     cdef str err_mess
     cdef str mode_low = mode.lower()
-    cdef bint mode_is_abs = mode_low == 'abs'
-    cdef bint mode_is_rel = mode_low == 'rel'
-    cdef long sz_ld
-    cdef long[1] N
-    cdef long* lindex = NULL
+    cdef int64_t sz_ld
+    cdef int64_t[1] N
+    cdef int64_t* lindex = NULL
     cdef double* ldiscret = NULL
     cdef double[2] dl_array
     cdef double[1] resolution
-    cdef np.ndarray[double,ndim=1] ld_arr
-    cdef np.ndarray[long,ndim=1] li_arr
+    # ...
+    mode_num = _st.get_nb_dmode(mode_low)
     # .. Testing ...............................................................
     err_mess = "Mode has to be 'abs' (absolute) or 'rel' (relative)"
-    assert mode_is_abs or mode_is_rel, err_mess
+    assert mode_num >= 0, err_mess
     # .. preparing inputs.......................................................
-    if DL is None:
-        dl_array[0] = Cnan
-        dl_array[1] = Cnan
-    else:
-        if DL[0] is None:
-            dl_array[0] = Cnan
-        else:
-            dl_array[0] = DL[0]
-        if DL[1] is None:
-            dl_array[1] = Cnan
-        else:
-            dl_array[1] = DL[1]
-    if mode_is_abs:
-        mode_num = 1
-    elif mode_is_rel:
-        mode_num = 2
-    else:
-        mode_num = -1 # error
+    _st.cythonize_subdomain_dl(DL, dl_array)  # dl_array is initialized
     #.. calling cython function.................................................
     sz_ld = _st.discretize_line1d_core(&LMinMax[0], dstep, dl_array, Lim,
                                        mode_num, margin, &ldiscret, resolution,
                                        &lindex, N)
     #.. converting and returning................................................
     ld_arr = np.copy(np.asarray(<double[:sz_ld]> ldiscret))
-    li_arr = np.copy(np.asarray(<long[:sz_ld]>lindex)).astype(int)
+    li_arr = np.copy(np.asarray(<int64_t[:sz_ld]>lindex)).astype(np.int64)
     free(ldiscret)
     free(lindex)
     return ld_arr, resolution[0], li_arr, N[0]
@@ -565,10 +594,12 @@ def discretize_line1d(double[::1] LMinMax, double dstep,
 #
 # ==============================================================================
 def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
-                       double dstep1, double dstep2,
-                       D1=None, D2=None, str mode='abs',
-                       double[:,::1] VPoly=None,
-                       double margin=_VSMALL):
+                         double dstep1, double dstep2,
+                         D1=None,
+                         D2=None,
+                         str mode='abs',
+                         double[:,::1] VPoly=None,
+                         double margin=_VSMALL):
     """
     Discretizes a 2D segment where the 1st coordinates are defined in LMinMax1
     and the second ones in LMinMax2. The refinement in x is defined by dstep1,
@@ -622,64 +653,34 @@ def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
     cdef int num_pts_vpoly
     cdef str err_mess
     cdef str mode_low = mode.lower()
-    cdef long nind1
-    cdef long nind2
-    cdef int[1] nL0_1
-    cdef int[1] nL0_2
-    cdef long[1] ncells1
-    cdef long[1] ncells2
+    cdef int64_t nind1
+    cdef int64_t nind2
+    cdef int64_t[1] ncells1
+    cdef int64_t[1] ncells2
     cdef double[2] dl1_array
     cdef double[2] dl2_array
     cdef double[2] resolutions
-    cdef long[:] lindex_view
+    cdef int64_t[:] lindex_view
     cdef double[:] lresol_view
     cdef double[:,:] ldiscr_view
     cdef int* are_in_poly = NULL
-    cdef long* lindex1_arr = NULL
-    cdef long* lindex2_arr = NULL
-    cdef long* lindex_tmp  = NULL
+    cdef int64_t* lindex1_arr = NULL
+    cdef int64_t* lindex2_arr = NULL
+    cdef int64_t* lindex_tmp  = NULL
     cdef double* ldiscr_tmp = NULL
     cdef double* ldiscret1_arr = NULL
     cdef double* ldiscret2_arr = NULL
     cdef np.ndarray[double,ndim=2] ldiscr
     cdef np.ndarray[double,ndim=1] lresol
-    cdef np.ndarray[long,ndim=1] lindex
+    cdef np.ndarray[int64_t,ndim=1] lindex
+    # ...
+    mode_num = _st.get_nb_dmode(mode_low)
     # .. Testing ...............................................................
     err_mess = "Mode has to be 'abs' (absolute) or 'rel' (relative)"
-    assert (mode_low == 'abs') or (mode_low == 'rel'), err_mess
+    assert mode_num >= 0, err_mess
     # .. Treating subdomains and Limits ........................................
-    if D1 is None:
-        dl1_array[0] = Cnan
-        dl1_array[1] = Cnan
-    else:
-        if D1[0] is None:
-            dl1_array[0] = Cnan
-        else:
-            dl1_array[0] = D1[0]
-        if D1[1] is None:
-            dl1_array[1] = Cnan
-        else:
-            dl1_array[1] = D1[1]
-    if D2 is None:
-        dl2_array[0] = Cnan
-        dl2_array[1] = Cnan
-    else:
-        if D2[0] is None:
-            dl2_array[0] = Cnan
-        else:
-            dl2_array[0] = D2[0]
-        if D2[1] is None:
-            dl2_array[1] = Cnan
-        else:
-            dl2_array[1] = D2[1]
-    if mode_low == 'abs':
-        mode_num = 1
-    elif mode_low == 'rel':
-        mode_num = 2
-    else:
-        # should never reach this point
-        mode_num = -1
-        assert(False)
+    _st.cythonize_subdomain_dl(D1, dl1_array)
+    _st.cythonize_subdomain_dl(D2, dl2_array)
     # .. Discretizing on the first direction ...................................
     nind1 = _st.discretize_line1d_core(&LMinMax1[0], dstep1, dl1_array,
                                        True, mode_num, margin,
@@ -694,7 +695,7 @@ def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
     if VPoly is not None:
         ndisc = nind1 * nind2
         ldiscr_tmp = <double *>malloc(ndisc * 2 * sizeof(double))
-        lindex_tmp = <long *>malloc(ndisc * sizeof(long))
+        lindex_tmp = <int64_t *>malloc(ndisc * sizeof(int64_t))
         for ii in range(nind2):
             for jj in range(nind1):
                 nn = jj + nind1 * ii
@@ -704,13 +705,13 @@ def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
         num_pts_vpoly = VPoly.shape[1] - 1
         are_in_poly = <int *>malloc(ndisc * sizeof(int))
         tot_true = _bgt.is_point_in_path_vec(num_pts_vpoly,
-                                            &VPoly[0][0], &VPoly[1][0],
-                                            ndisc,
-                                            &ldiscr_tmp[0], &ldiscr_tmp[ndisc],
-                                            are_in_poly)
+                                             &VPoly[0][0], &VPoly[1][0],
+                                             ndisc,
+                                             &ldiscr_tmp[0], &ldiscr_tmp[ndisc],
+                                             are_in_poly)
         ldiscr = np.empty((2, tot_true), dtype=float)
         lresol = np.empty((tot_true,), dtype=float)
-        lindex = np.empty((tot_true,), dtype=int)
+        lindex = np.empty((tot_true,), dtype=np.int64)
         ldiscr_view = ldiscr
         lindex_view = lindex
         lresol_view = lresol
@@ -735,7 +736,7 @@ def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
         ndisc = nind1 * nind2
         ldiscr = np.empty((2, ndisc), dtype=float)
         lresol = np.empty((ndisc,), dtype=float)
-        lindex = np.empty((ndisc,), dtype=int)
+        lindex = np.empty((ndisc,), dtype=np.int64)
         ldiscr_view = ldiscr
         lindex_view = lindex
         lresol_view = lresol
@@ -753,38 +754,38 @@ def discretize_segment2d(double[::1] LMinMax1, double[::1] LMinMax2,
         return ldiscr, lresol,\
             lindex, resolutions[0], resolutions[1]
 
-def _Ves_meshCross_FromInd(double[::1] MinMax1, double[::1] MinMax2, double d1,
-                           double d2, long[::1] ind, str dSMode='abs',
+
+def _Ves_meshCross_FromInd(double[::1] MinMax1,
+                           double[::1] MinMax2,
+                           double d1,
+                           double d2,
+                           int64_t[::1] ind,
+                           str dSMode='abs',
                            double margin=_VSMALL):
-    cdef int NP = ind.size
+
     cdef int ii
-    cdef double d1r, d2r
-    cdef int N1, N2
     cdef int i1, i2
-    cdef np.ndarray[double,ndim=2] Pts = np.empty((2,NP))
-    cdef np.ndarray[double,ndim=1] dS
-    cdef long[2] ncells
+    cdef int ncells1
+    cdef int mode_num
+    cdef int num_pts = ind.size
+    cdef int64_t[2] ncells
+    cdef int64_t* dummy = NULL
+    cdef double d1r, d2r
     cdef double[2] resolution
     cdef double[2] dl_array
     cdef double* X1 = NULL
     cdef double* X2 = NULL
-    cdef long* dummy = NULL
     cdef str mode_low = dSMode.lower()
-    cdef int mode_num
+    cdef np.ndarray[double,ndim=2] pts_disc = np.empty((2, num_pts))
+    cdef np.ndarray[double,ndim=1] dS
+    # ...
+    mode_num = _st.get_nb_dmode(mode_low)
     # .. Testing ...............................................................
-    assert (mode_low == 'abs') or (mode_low == 'rel'), "Mode has to be " +\
-        "'abs' (absolute) or 'rel' (relative)"
+    err_mess = "Mode has to be 'abs' (absolute) or 'rel' (relative)"
+    assert mode_num >= 0, err_mess
     #.. preparing inputs........................................................
-    dl_array[0] = Cnan
-    dl_array[1] = Cnan
-    if mode_low == 'abs':
-        mode_num = 1
-    elif mode_low == 'rel':
-        mode_num = 2
-    else:
-        # should never reach this point
-        mode_num = -1
-        assert(False)
+    dl_array[0] = C_NAN
+    dl_array[1] = C_NAN
     #.. calling cython function.................................................
     _st.discretize_line1d_core(&MinMax1[0], d1, dl_array, True, mode_num,
                                margin, &X1, &resolution[0], &dummy,
@@ -794,22 +795,25 @@ def _Ves_meshCross_FromInd(double[::1] MinMax1, double[::1] MinMax2, double d1,
                                &ncells[1])
     d1r = resolution[0]
     d2r = resolution[1]
-    N1 = ncells[0]
-    N2 = ncells[1]
-    dS = d1r*d2r*np.ones((NP,))
-    for ii in range(0,NP):
-        i2 = ind[ii] // N1
-        i1 = ind[ii]-i2*N1
-        Pts[0,ii] = X1[i1]
-        Pts[1,ii] = X2[i2]
+    ncells1 = ncells[0]
+    # creating array of resolutions/surfaces
+    dS = d1r*d2r*np.ones((num_pts,))
+    for ii in range(num_pts):
+        i2 = ind[ii] // ncells1
+        i1 = ind[ii] - i2 * ncells1
+        pts_disc[0, ii] = X1[i1]
+        pts_disc[1, ii] = X2[i2]
+    # freeing arrays allocated in discretize_line1d_core
     free(X1)
     free(X2)
     free(dummy)
-    return Pts, dS, d1r, d2r
+    return pts_disc, dS, d1r, d2r
 
 
 def discretize_vpoly(double[:,::1] VPoly, double dL,
-                     str mode='abs', list D1=None, list D2=None,
+                     str mode='abs',
+                     list D1=None,
+                     list D2=None,
                      double margin=_VSMALL, double DIn=0.,
                      double[:,::1] VIn=None):
     """
@@ -851,9 +855,9 @@ def discretize_vpoly(double[:,::1] VPoly, double dL,
         reference Radius coordinates, not shifted even if DIn <> 0.
         If DIn == 0, then Rref_arr = PtsCross[0, ...]
     VPolybis :
-        
+
     """
-    cdef int NP=VPoly.shape[1]
+    cdef int npts_disc=VPoly.shape[1]
     cdef int[1] sz_vb, sz_ot
     cdef double* XCross = NULL
     cdef double* YCross = NULL
@@ -861,33 +865,24 @@ def discretize_vpoly(double[:,::1] VPoly, double dL,
     cdef double* YPolybis = NULL
     cdef double* Rref = NULL
     cdef double* resolution = NULL
-    cdef long* ind = NULL
-    cdef long* numcells = NULL
+    cdef int64_t* ind = NULL
+    cdef int64_t* numcells = NULL
     cdef np.ndarray[double,ndim=2] PtsCross, VPolybis
     cdef np.ndarray[double,ndim=1] PtsCrossX, PtsCrossY
-    cdef np.ndarray[double,ndim=1] VPolybisX, VpolybisY
+    cdef np.ndarray[double,ndim=1] VPolybisX, VPolybisY
     cdef np.ndarray[double,ndim=1] Rref_arr, resol
-    cdef np.ndarray[long,ndim=1] ind_arr, N_arr
-    cdef np.ndarray[long,ndim=1] ind_in
+    cdef np.ndarray[int64_t,ndim=1] ind_arr, N_arr
+    cdef np.ndarray[np.npy_bool,ndim=1,cast=True] indin
     cdef str mode_low = mode.lower()
-    cdef int mode_num
+    cdef int mode_num = _st.get_nb_dmode(mode_low)
     # .. Testing ...............................................................
-    assert (mode_low == 'abs') or (mode_low == 'rel'), "Mode has to be 'abs' (absolute)" +\
-        " or 'rel' (relative)"
+    assert mode_num >= 0, "Mode has to be 'abs' (absolute) or 'rel' (relative)"
     assert (not (DIn == 0.) or VIn is not None)
     # .. preparing inputs.......................................................
-    if mode_low == 'abs':
-        mode_num = 1
-    elif mode_low == 'rel':
-        mode_num = 2
-    else:
-        # should never reach this point
-        mode_num = -1
-        assert(False)
     _st.discretize_vpoly_core(VPoly, dL, mode_num, margin, DIn, VIn,
                             &XCross, &YCross, &resolution,
                             &ind, &numcells, &Rref, &XPolybis, &YPolybis,
-                            &sz_vb[0], &sz_ot[0], NP)
+                            &sz_vb[0], &sz_ot[0], npts_disc)
     assert not ((XCross == NULL) or (YCross == NULL)
                 or (XPolybis == NULL) or (YPolybis == NULL))
     PtsCrossX = np.array(<double[:sz_ot[0]]> XCross)
@@ -898,8 +893,8 @@ def discretize_vpoly(double[:,::1] VPoly, double dL,
     VPolybis = np.array([VPolybisX, VPolybisY])
     resol = np.array(<double[:sz_ot[0]]> resolution)
     Rref_arr = np.array(<double[:sz_ot[0]]> Rref)
-    ind_arr = np.array(<long[:sz_ot[0]]> ind)
-    N_arr = np.array(<long[:NP-1]> numcells)
+    ind_arr = np.array(<int64_t[:sz_ot[0]]> ind)
+    N_arr = np.array(<int64_t[:npts_disc-1]> numcells)
     if D1 is not None:
         indin = (PtsCross[0,:]>=D1[0]) & (PtsCross[0,:]<=D1[1])
         PtsCross = PtsCross[:,indin]
@@ -927,218 +922,350 @@ def discretize_vpoly(double[:,::1] VPoly, double dL,
 #                           i.e. Discretizing Volumes
 #
 # ==============================================================================
-def _Ves_Vmesh_Tor_SubFromD_cython(double dR, double dZ, double dRPhi,
+def _Ves_Vmesh_Tor_SubFromD_cython(double rstep, double zstep, double phistep,
                                    double[::1] RMinMax, double[::1] ZMinMax,
-                                   double[::1] DR=None, double[::1] DZ=None,
-                                   DPhi=None, VPoly=None,
-                                   str Out='(X,Y,Z)', double margin=_VSMALL):
-    """
-    Return the desired submesh indicated by the limits (DR,DZ,DPhi),
-    for the desired resolution (dR,dZ,dRphi)
-    """
-    cdef double[::1] R0, R, Z, dRPhir, dPhir, NRPhi, hypot
-    cdef double dRr0, dRr, dZr, DPhi0, DPhi1
-    cdef double abs0, abs1, phi, indiijj
-    cdef long[::1] indR0, indR, indZ, Phin, NRPhi0
-    cdef int NR0, NR, NZ, Rn, Zn, nRPhi0, indR0ii, ii, jj, nPhi0, nPhi1, zz
-    cdef int NP, NRPhi_int, Rratio
-    cdef np.ndarray[double,ndim=2] Pts, indI
-    cdef np.ndarray[double,ndim=1] iii, dV, ind
+                                   list DR=None, list DZ=None, DPhi=None,
+                                   double[:,::1] limit_vpoly=None,
+                                   str out_format='(X,Y,Z)',
+                                   double margin=_VSMALL,
+                                   int num_threads=48):
+    """Returns the desired submesh indicated by the limits (DR,DZ,DPhi),
+    for the desired resolution (rstep,zstep,dRphi).
 
+    Parameters
+    ----------
+        rstep (double): refinement aint64_t radius `r`
+        zstep (double): refinement aint64_t height `z`
+        phistep (double): refinement aint64_t toroidal direction `phi`
+        RMinMax: array specifying the limits min and max in `r`
+        ZMinMax: array specifying the limits min and max in `z`
+        DR: array specifying the actual sub-volume limits to get in `r`
+        DZ: array specifying the actual sub-volume limits to get in `z`
+        DPhi: array specifying the actual sub-volume limits to get in `phi`
+        limit_vpoly: array-like defining the `(R,Z)` coordinates of the poloidal
+            cut of the limiting flux surface
+        out_format(string): either "(X,Y,Z)" or "(R,Z,Phi)" for cartesian or
+            polar coordinates
+        margin(double): tolerance error.
+            Defaults to |_VSMALL|
+    Returns
+    ------
+       pts: (3, npts) array in out_format (cartesian or polar) of
+            discretized volume
+       res3d: (npts) resolution on each point
+       ind:   (npts) indices to reconstruct the points in 3D (useful only if
+              limit_vpoly is not none)
+       reso_r: (double) resolution on r (constant)
+       reso_z: (double) resolution on z (constant)
+       reso_phi : (sz_r) array, resolution R*dPhi, phi resolution on each R
+       sz_r : (int) number of points in r
+       sz_z : (int) number of points in z
+    """
+    cdef int jj
+    cdef int npts_disc = 0
+    cdef int sz_r, sz_z
+    cdef int r_ratio
+    cdef int ind_loc_r0
+    cdef int npts_vpoly
+    cdef int[1] max_sz_phi
+    cdef str out_low = out_format.lower()
+    cdef bint is_cart = out_low == '(x,y,z)'
+    cdef double min_phi, max_phi
+    cdef double min_phi_pi
+    cdef double max_phi_pi
+    cdef double abs0, abs1
+    cdef double reso_r_z
+    cdef double twopi_over_dphi
+    cdef int64_t[1] ncells_r0, ncells_r, ncells_z
+    cdef int64_t[::1] ind_mv
+    cdef double[2] limits_dl
+    cdef double[1] reso_r0, reso_r, reso_z
+    cdef double[::1] dv_mv
+    cdef double[::1] reso_phi_mv
+    cdef double[:, ::1] poly_mv
+    cdef double[:, ::1] pts_mv
+    cdef int64_t[:, ::1] indi_mv
+    cdef int64_t[:, :, ::1] lnp
+    cdef int64_t*  ncells_rphi  = NULL
+    cdef int64_t*  tot_nc_plane = NULL
+    cdef int64_t*  lindex   = NULL
+    cdef int64_t*  lindex_z = NULL
+    cdef int64_t*  sz_phi = NULL
+    cdef double* disc_r0 = NULL
+    cdef double* disc_r  = NULL
+    cdef double* disc_z  = NULL
+    cdef double* step_rphi = NULL
+    cdef int64_t[::1] first_ind_mv
+    cdef np.ndarray[int64_t, ndim=2] indI
+    cdef np.ndarray[int64_t, ndim=1] ind
+    cdef np.ndarray[double,ndim=1] reso_phi
+    cdef np.ndarray[double,ndim=2] pts
+    cdef np.ndarray[double,ndim=1] res3d
+    #
     # Get the actual R and Z resolutions and mesh elements
-    R0, dRr0, indR0, NR0 = discretize_line1d(RMinMax, dR, None,
-                                             Lim=True, margin=margin)
-    R, dRr, indR, NR = discretize_line1d(RMinMax, dR, DR, Lim=True,
-                                          margin=margin)
-    Z, dZr, indZ, NZ = discretize_line1d(ZMinMax, dZ, DZ, Lim=True,
-                                          margin=margin)
-    Rn = len(R)
-    Zn = len(Z)
-
-    # Get the limits if any (and make sure to replace them in the proper
-    # quadrants)
+    # .. First we discretize R without limits ..................................
+    _st.cythonize_subdomain_dl(None, limits_dl) # no limits
+    _ = _st.discretize_line1d_core(&RMinMax[0], rstep, limits_dl,
+                                   True, 0, # discretize in absolute mode
+                                   margin, &disc_r0, reso_r0, &lindex,
+                                   ncells_r0)
+    free(lindex) # getting rid of things we dont need
+    lindex = NULL
+    # .. Now the actual R limited  .............................................
+    _st.cythonize_subdomain_dl(DR, limits_dl)
+    sz_r = _st.discretize_line1d_core(&RMinMax[0], rstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_r, reso_r, &lindex,
+                                      ncells_r)
+    free(lindex) # getting rid of things we dont need
+    # .. Now Z .................................................................
+    _st.cythonize_subdomain_dl(DZ, limits_dl)
+    sz_z = _st.discretize_line1d_core(&ZMinMax[0], zstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_z, reso_z, &lindex_z,
+                                      ncells_z)
+    # .. Preparing for phi: get the limits if any and make sure to replace them
+    # .. in the proper quadrants ...............................................
     if DPhi is None:
-        DPhi0, DPhi1 = -Cpi, Cpi
+        min_phi = -c_pi
+        max_phi = c_pi
     else:
-        DPhi0 = Catan2(Csin(DPhi[0]), Ccos(DPhi[0]))
-        DPhi1 = Catan2(Csin(DPhi[1]), Ccos(DPhi[1]))
-
-    dRPhir, dPhir = np.empty((Rn,)), np.empty((Rn,))
-    Phin = np.empty((Rn,),dtype=int)
-    NRPhi = np.empty((Rn,))
-    NRPhi0 = np.zeros((Rn,),dtype=int)
-    nRPhi0, indR0ii = 0, 0
-    NP, NPhimax = 0, 0
-    Rratio = int(Cceil(R[Rn-1]/R[0]))
-    for ii in range(0,Rn):
+        min_phi = DPhi[0] # to avoid conversions
+        min_phi = c_atan2(c_sin(min_phi), c_cos(min_phi))
+        max_phi = DPhi[1] # to avoid conversions
+        max_phi = c_atan2(c_sin(max_phi), c_cos(max_phi))
+    # .. Initialization ........................................................
+    sz_phi = <int64_t*>malloc(sz_r*sizeof(int64_t))
+    tot_nc_plane = <int64_t*>malloc(sz_r*sizeof(int64_t))
+    ncells_rphi  = <int64_t*>malloc(sz_r*sizeof(int64_t))
+    step_rphi    = <double*>malloc(sz_r*sizeof(double))
+    reso_phi = np.empty((sz_r,)) # we create the numpy array
+    reso_phi_mv = reso_phi # and its associated memoryview
+    r_ratio = <int>(c_ceil(disc_r[sz_r - 1] / disc_r[0]))
+    twopi_over_dphi = _TWOPI / phistep
+    ind_loc_r0 = 0
+    ncells_rphi0 = 0
+    min_phi_pi = min_phi + c_pi
+    max_phi_pi = max_phi + c_pi
+    abs0 = c_abs(min_phi_pi)
+    abs1 = c_abs(max_phi_pi)
+    # ... doing 0 loop before
+    if min_phi < max_phi:
         # Get the actual RPhi resolution and Phi mesh elements (! depends on R!)
-        NRPhi[ii] = Cceil(2.*Cpi*R[ii]/dRPhi)
-        NRPhi_int = int(NRPhi[ii])
-        dPhir[ii] = 2.*Cpi/NRPhi[ii]
-        dRPhir[ii] = dPhir[ii]*R[ii]
+        ncells_rphi[0] = <int>c_ceil(twopi_over_dphi * disc_r[0])
+        loc_nc_rphi = ncells_rphi[0]
+        step_rphi[0] = _TWOPI / ncells_rphi[0]
+        inv_drphi = 1. / step_rphi[0]
+        reso_phi_mv[0] = step_rphi[0] * disc_r[0]
+        tot_nc_plane[0] = 0 # initialization
         # Get index and cumulated indices from background
-        for jj in range(indR0ii,NR0):
-            if R0[jj]==R[ii]:
-                indR0ii = jj
+        for jj in range(ind_loc_r0, ncells_r0[0]):
+            if disc_r0[jj]==disc_r[0]:
+                ind_loc_r0 = jj
                 break
             else:
-                nRPhi0 += <long>Cceil(2.*Cpi*R0[jj]/dRPhi)
-                NRPhi0[ii] = nRPhi0*NZ
+                ncells_rphi0 += <int64_t>c_ceil(twopi_over_dphi * disc_r0[jj])
+                tot_nc_plane[0] = ncells_rphi0 * ncells_z[0]
         # Get indices of phi
         # Get the extreme indices of the mesh elements that really need to
         # be created within those limits
-        abs0 = Cabs(DPhi0+Cpi)
-        if abs0-dPhir[ii]*Cfloor(abs0/dPhir[ii]) < margin*dPhir[ii]:
-            nPhi0 = int(Cround((DPhi0+Cpi)/dPhir[ii]))
+        if abs0 - step_rphi[0]*c_floor(abs0 * inv_drphi) < margin*step_rphi[0]:
+            nphi0 = int(c_round((min_phi + c_pi) * inv_drphi))
         else:
-            nPhi0 = int(Cfloor((DPhi0+Cpi)/dPhir[ii]))
-        abs1 = Cabs(DPhi1+Cpi)
-        if abs1-dPhir[ii]*Cfloor(abs1/dPhir[ii]) < margin*dPhir[ii]:
-            nPhi1 = int(Cround((DPhi1+Cpi)/dPhir[ii])-1)
+            nphi0 = int(c_floor((min_phi +c_pi) * inv_drphi))
+        if abs1-step_rphi[0]*c_floor(abs1 * inv_drphi) < margin*step_rphi[0]:
+            nphi1 = int(c_round((max_phi+c_pi) * inv_drphi)-1)
         else:
-            nPhi1 = int(Cfloor((DPhi1+Cpi)/dPhir[ii]))
-
-        if DPhi0<DPhi1:
-            #indI.append(list(range(nPhi0,nPhi1+1)))
-            Phin[ii] = nPhi1+1-nPhi0
-            if ii==0:
-                indI = np.nan*np.ones((Rn,Phin[ii]*Rratio+1))
-            for jj in range(0,Phin[ii]):
-                indI[ii,jj] = <double>( nPhi0+jj )
-        else:
-            #indI.append(list(range(nPhi0,NRPhi_int)+list(range(0,nPhi1+1))))
-            Phin[ii] = nPhi1+1+NRPhi_int-nPhi0
-            if ii==0:
-                indI = np.nan*np.ones((Rn,Phin[ii]*Rratio+1))
-            for jj in range(0,NRPhi_int-nPhi0):
-                indI[ii,jj] = <double>( nPhi0+jj )
-            for jj in range(NRPhi_int-nPhi0,Phin[ii]):
-                indI[ii,jj] = <double>( jj- (NRPhi_int-nPhi0) )
-        NP += Zn*Phin[ii]
-    Pts = np.empty((3,NP))
-    ind = np.empty((NP,))
-    dV = np.empty((NP,))
-    # Compute Pts, dV and ind
-    # This triple loop is the longest part, it takes ~90% of the CPU time
-    NP = 0
-    if Out.lower()=='(x,y,z)':
-        for ii in range(0,Rn):
-            # To make sure the indices are in increasing order
-            iii = np.sort(indI[ii,~np.isnan(indI[ii,:])])
-            for zz in range(0,Zn):
-                for jj in range(0,Phin[ii]):
-                    indiijj = iii[jj]
-                    phi = -Cpi + (0.5+indiijj)*dPhir[ii]
-                    Pts[0,NP] = R[ii]*Ccos(phi)
-                    Pts[1,NP] = R[ii]*Csin(phi)
-                    Pts[2,NP] = Z[zz]
-                    ind[NP] = NRPhi0[ii] + indZ[zz]*NRPhi[ii] + indiijj
-                    dV[NP] = dRr*dZr*dRPhir[ii]
-                    NP += 1
+            nphi1 = int(c_floor((max_phi+c_pi) * inv_drphi))
+        sz_phi[0] = nphi1 + 1 - nphi0
+        max_sz_phi[0] = sz_phi[0]
+        indI = -np.ones((sz_r, sz_phi[0] * r_ratio + 1), dtype=np.int64)
+        indi_mv = indI
+        for jj in range(sz_phi[0]):
+            indi_mv[0, jj] = nphi0 + jj
+        npts_disc += sz_z * sz_phi[0]
     else:
-        for ii in range(0,Rn):
-            iii = np.sort(indI[ii,~np.isnan(indI[ii,:])])
-            #assert iii.size==Phin[ii] and np.all(np.unique(iii)==iii)
-            for zz in range(0,Zn):
-                for jj in range(0,Phin[ii]):
-                    indiijj = iii[jj] #indI[ii,iii[jj]]
-                    Pts[0,NP] = R[ii]
-                    Pts[1,NP] = Z[zz]
-                    Pts[2,NP] = -Cpi + (0.5+indiijj)*dPhir[ii]
-                    ind[NP] = NRPhi0[ii] + indZ[zz]*NRPhi[ii] + indiijj
-                    dV[NP] = dRr*dZr*dRPhir[ii]
-                    NP += 1
-    if VPoly is not None:
-        if Out.lower()=='(x,y,z)':
-            hypot = _bgt.compute_hypot(Pts[0,:],Pts[1,:])
-            indin = Path(VPoly.T).contains_points(np.array([hypot,Pts[2,:]]).T,
-                                                  transform=None, radius=0.0)
-            Pts, dV, ind = Pts[:,indin], dV[indin], ind[indin]
-            Ru = np.unique(hypot)
+        # Get the actual RPhi resolution and Phi mesh elements (! depends on R!)
+        ncells_rphi[0] = <int>c_ceil(twopi_over_dphi * disc_r[0])
+        loc_nc_rphi = ncells_rphi[0]
+        step_rphi[0] = _TWOPI / ncells_rphi[0]
+        inv_drphi = 1. / step_rphi[0]
+        reso_phi_mv[0] = step_rphi[0] * disc_r[0]
+        tot_nc_plane[0] = 0 # initialization
+        # Get index and cumulated indices from background
+        for jj in range(ind_loc_r0, ncells_r0[0]):
+            if disc_r0[jj]==disc_r[0]:
+                ind_loc_r0 = jj
+                break
+            else:
+                ncells_rphi0 += <int64_t>c_ceil(twopi_over_dphi * disc_r0[jj])
+                tot_nc_plane[0] = ncells_rphi0 * ncells_z[0]
+        # Get indices of phi
+        # Get the extreme indices of the mesh elements that really need to
+        # be created within those limits
+        if abs0 - step_rphi[0]*c_floor(abs0 * inv_drphi) < margin*step_rphi[0]:
+            nphi0 = int(c_round((min_phi + c_pi) * inv_drphi))
         else:
-            indin = Path(VPoly.T).contains_points(Pts[:-1,:].T, transform=None,
-                                                  radius=0.0)
-            Pts, dV, ind = Pts[:,indin], dV[indin], ind[indin]
-            Ru = np.unique(Pts[0,:])
-        # TODO : Warning : do we need the following lines ????
-        # if not np.all(Ru==R):
-        #     dRPhir = np.array([dRPhir[ii] for ii in range(0,len(R)) \
-        #                        if R[ii] in Ru])
-    return Pts, dV, ind.astype(int), dRr, dZr, np.asarray(dRPhir)
+            nphi0 = int(c_floor((min_phi + c_pi) * inv_drphi))
+        if abs1-step_rphi[0]*c_floor(abs1 * inv_drphi) < margin*step_rphi[0]:
+            nphi1 = int(c_round((max_phi+c_pi) * inv_drphi)-1)
+        else:
+            nphi1 = int(c_floor((max_phi+c_pi) * inv_drphi))
+        sz_phi[0] = nphi1+1+loc_nc_rphi-nphi0
+        max_sz_phi[0] = sz_phi[0]
+        indI = -np.ones((sz_r, sz_phi[0] * r_ratio + 1), dtype=np.int64)
+        indi_mv = indI
+        for jj in range(loc_nc_rphi - nphi0):
+            indi_mv[0, jj] = nphi0 + jj
+        for jj in range(loc_nc_rphi - nphi0, sz_phi[0]):
+            indi_mv[0, jj] = jj - (loc_nc_rphi - nphi0)
+        npts_disc += sz_z * sz_phi[0]
+    # ... doing the others .....................................................
+    npts_disc += _st.vmesh_disc_phi(sz_r, sz_z, ncells_rphi, phistep,
+                             ncells_rphi0,
+                             disc_r, disc_r0, step_rphi,
+                             reso_phi_mv, tot_nc_plane, ind_loc_r0,
+                             ncells_r0[0], ncells_z[0], &max_sz_phi[0],
+                             min_phi, max_phi, sz_phi, indi_mv,
+                             margin, num_threads)
+    # ... vignetting ...........................................................
+    is_in_vignette = np.ones((sz_r, sz_z), dtype=np.int64) # by default yes
+
+    if limit_vpoly is not None:
+        npts_vpoly = limit_vpoly.shape[1] - 1
+
+        # we make sure it is closed
+        if not(abs(limit_vpoly[0, 0] - limit_vpoly[0, npts_vpoly]) < _VSMALL
+                and abs(limit_vpoly[1, 0]
+                        - limit_vpoly[1, npts_vpoly]) < _VSMALL):
+            poly_mv = np.concatenate((limit_vpoly, limit_vpoly[:, 0:1]), axis=1)
+            npts_vpoly += 1
+        else:
+            poly_mv = limit_vpoly
+
+        _ = _vt.are_in_vignette(sz_r, sz_z,
+                                poly_mv, npts_vpoly,
+                                disc_r, disc_z,
+                                is_in_vignette)
+
+    # Preparing an array of indices to associate (r, z, phi) => npts_disc
+    lnp = np.empty((sz_r, sz_z, max_sz_phi[0]), dtype=np.int64)
+    new_np = _st.vmesh_get_index_arrays(lnp, is_in_vignette,
+                                        sz_r, sz_z, sz_phi)
+    if limit_vpoly == None:
+        assert npts_disc == new_np, f"No matching {npts_disc} vs {new_np}"
+    else:
+        npts_disc = new_np
+
+    pts = np.empty((3,npts_disc))
+    ind = np.empty((npts_disc,), dtype=np.int64)
+    res3d  = np.empty((npts_disc,))
+    pts_mv = pts
+    ind_mv = ind
+    dv_mv  = res3d
+    reso_r_z = reso_r[0]*reso_z[0]
+
+    indI = np.sort(indI, axis=1)
+    indi_mv = indI
+    first_ind_mv = np.argmax(indI > -1, axis=1).astype(np.int64)
+
+    _st.vmesh_assemble_arrays(first_ind_mv, indi_mv,
+                          is_in_vignette,
+                          is_cart, sz_r,
+                          sz_z, lindex_z,
+                          ncells_rphi, tot_nc_plane,
+                          reso_r_z, step_rphi,
+                          disc_r, disc_z, lnp, sz_phi,
+                          dv_mv, reso_phi_mv, pts_mv, ind_mv,
+                          num_threads)
+    free(disc_r)
+    free(disc_z)
+    free(disc_r0)
+    free(sz_phi)
+    free(lindex_z)
+    free(step_rphi)
+    free(ncells_rphi)
+    free(tot_nc_plane)
+    return pts, res3d, ind, reso_r[0], reso_z[0], reso_phi, sz_r, sz_z
 
 
-def _Ves_Vmesh_Tor_SubFromInd_cython(double dR, double dZ, double dRPhi,
+def _Ves_Vmesh_Tor_SubFromInd_cython(double rstep, double zstep, double phistep,
                                      double[::1] RMinMax, double[::1] ZMinMax,
-                                     long[::1] ind, str Out='(X,Y,Z)',
-                                     double margin=_VSMALL):
-    """ Return the desired submesh indicated by the (numerical) indices,
-    for the desired resolution (dR,dZ,dRphi)
+                                     int64_t[::1] ind, str Out='(X,Y,Z)',
+                                     double margin=_VSMALL, int num_threads=48):
     """
-    cdef double[::1] R, Z, dRPhirRef, dPhir, Ru, dRPhir
-    cdef double dRr, dZr, phi
-    cdef long[::1] indR, indZ, NRPhi0, NRPhi
-    cdef long NR, NZ, Rn, Zn, NP=len(ind), Rratio
-    cdef int ii=0, jj=0, iiR, iiZ, iiphi
-    cdef double[:,::1] Phi
-    cdef np.ndarray[double,ndim=2] Pts=np.empty((3,NP))
-    cdef np.ndarray[double,ndim=1] dV=np.empty((NP,))
+    Return the desired submesh indicated by the (numerical) indices,
+    for the desired resolution (rstep, zstep, phistep)
+    """
+    cdef str out_low = Out.lower()
+    cdef bint is_cart = out_low == '(x,y,z)'
+    cdef int sz_r, sz_z
+    cdef int64_t npts_disc=len(ind)
+    cdef double twopi_over_dphi
+    cdef double[::1] dRPhirRef
+    cdef int[::1] Ru
+    cdef np.ndarray[double,ndim=2] pts=np.empty((3,npts_disc))
+    cdef np.ndarray[double,ndim=1] res3d=np.empty((npts_disc,))
+    cdef int64_t[1]   ncells_r, ncells_z
+    cdef double[1] reso_r, reso_z
+    cdef double[2] limits_dl
+    cdef int* ncells_rphi = NULL
+    cdef int64_t* lindex = NULL
+    cdef int64_t* tot_nc_plane = NULL
+    cdef double* disc_r = NULL
+    cdef double* disc_z = NULL
+    cdef double** phi_tab = NULL
 
     # Get the actual R and Z resolutions and mesh elements
-    R, dRr, indR, NR = discretize_line1d(RMinMax, dR, None, Lim=True,
-                                                margin=margin)
-    Z, dZr, indZ, NZ = discretize_line1d(ZMinMax, dZ, None, Lim=True,
-                                                margin=margin)
-    Rn, Zn = len(R), len(Z)
-
+    # .. We discretize R .......................................................
+    _st.cythonize_subdomain_dl(None, limits_dl)
+    sz_r = _st.discretize_line1d_core(&RMinMax[0], rstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_r, reso_r, &lindex,
+                                      ncells_r)
+    free(lindex) # getting rid of things we dont need
+    lindex = NULL
+    # .. We discretize Z .......................................................
+    sz_z = _st.discretize_line1d_core(&ZMinMax[0], zstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_z, reso_z, &lindex,
+                                      ncells_z)
+    free(lindex)
     # Number of Phi per R
-    dRPhirRef, dPhir = np.empty((NR,)), np.empty((NR,))
-    Ru, dRPhir = np.zeros((NR,)), np.nan*np.ones((NR,))
-    NRPhi, NRPhi0 = np.empty((NR,),dtype=int), np.empty((NR+1,),dtype=int)
-    Rratio = int(Cceil(R[NR-1]/R[0]))
-    for ii in range(0,NR):
-        NRPhi[ii] = <long>(Cceil(2.*Cpi*R[ii]/dRPhi))
-        dRPhirRef[ii] = 2.*Cpi*R[ii]/<double>(NRPhi[ii])
-        dPhir[ii] = 2.*Cpi/<double>(NRPhi[ii])
-        if ii==0:
-            NRPhi0[ii] = 0
-            Phi = np.empty((NR,NRPhi[ii]*Rratio+1))
-        else:
-            NRPhi0[ii] = NRPhi0[ii-1] + NRPhi[ii-1]*NZ
-        for jj in range(0,NRPhi[ii]):
-            Phi[ii,jj] = -Cpi + (0.5+<double>jj)*dPhir[ii]
-
-    if Out.lower()=='(x,y,z)':
-        for ii in range(0,NP):
-            for jj in range(0,NR+1):
-                if ind[ii]-NRPhi0[jj]<0.:
-                    break
-            iiR = jj-1
-            iiZ = (ind[ii] - NRPhi0[iiR])//NRPhi[iiR]
-            iiphi = ind[ii] - NRPhi0[iiR] - iiZ*NRPhi[iiR]
-            phi = Phi[iiR,iiphi]
-            Pts[0,ii] = R[iiR]*Ccos(phi)
-            Pts[1,ii] = R[iiR]*Csin(phi)
-            Pts[2,ii] = Z[iiZ]
-            dV[ii] = dRr*dZr*dRPhirRef[iiR]
-            if Ru[iiR]==0.:
-                dRPhir[iiR] = dRPhirRef[iiR]
-                Ru[iiR] = 1.
+    dRPhirRef =  np.empty((sz_r,))
+    Ru = np.zeros((sz_r,), dtype=np.dtype("i"))
+    dRPhir = np.nan*np.ones((sz_r,))
+    tot_nc_plane = <int64_t*> malloc((sz_r + 1) * sizeof(int64_t))
+    # .. Initialization ........................................................
+    ncells_rphi  = <int*>malloc(sz_r * sizeof(int))
+    phi_tab = <double**>malloc(sizeof(double*))
+    phi_tab[0] = NULL
+    reso_r_z = reso_r[0]*reso_z[0]
+    twopi_over_dphi = _TWOPI / phistep
+    # .. Discretizing Phi (with respect to the corresponding radius R) .........
+    _st.vmesh_ind_init_tabs(ncells_rphi, disc_r, sz_r, sz_z,
+                            twopi_over_dphi, dRPhirRef,
+                            tot_nc_plane, &phi_tab[0],
+                            num_threads)
+    # .. Computing the points coordinates ......................................
+    if is_cart:
+        _st.vmesh_ind_cart_loop(npts_disc, sz_r, ind, tot_nc_plane,
+                                ncells_rphi, phi_tab[0], disc_r, disc_z,
+                                pts, res3d, reso_r_z, dRPhirRef, Ru,
+                                dRPhir, num_threads)
     else:
-        for ii in range(0,NP):
-            for jj in range(0,NR+1):
-                if ind[ii]-NRPhi0[jj]<0.:
-                    break
-            iiR = jj-1
-            iiZ = (ind[ii] - NRPhi0[iiR])//NRPhi[iiR]
-            iiphi = ind[ii] - NRPhi0[iiR] - iiZ*NRPhi[iiR]
-            Pts[0,ii] = R[iiR]
-            Pts[1,ii] = Z[iiZ]
-            Pts[2,ii] = Phi[iiR,iiphi]
-            dV[ii] = dRr*dZr*dRPhirRef[iiR]
-            if Ru[iiR]==0.:
-                dRPhir[iiR] = dRPhirRef[iiR]
-                Ru[iiR] = 1.
-    return Pts, dV, dRr, dZr, np.asarray(dRPhir)[~np.isnan(dRPhir)]
+        _st.vmesh_ind_polr_loop(npts_disc, sz_r, ind, tot_nc_plane,
+                                ncells_rphi, phi_tab[0], disc_r, disc_z,
+                                pts, res3d, reso_r_z, dRPhirRef, Ru,
+                                dRPhir, num_threads)
+    free(ncells_rphi)
+    free(tot_nc_plane)
+    if not phi_tab[0] == NULL:
+        free(phi_tab[0])
+    if not phi_tab == NULL:
+        free(phi_tab)
+    return (pts, res3d, reso_r[0], reso_z[0],
+            np.asarray(dRPhir)[~np.isnan(dRPhir)])
 
 
 # ==============================================================================
@@ -1151,78 +1278,77 @@ def _Ves_Vmesh_Tor_SubFromInd_cython(double dR, double dZ, double dRPhi,
 def _Ves_Vmesh_Lin_SubFromD_cython(double dX, double dY, double dZ,
                                    double[::1] XMinMax, double[::1] YMinMax,
                                    double[::1] ZMinMax,
-                                   double[::1] DX=None,
-                                   double[::1] DY=None,
-                                   double[::1] DZ=None, VPoly=None,
+                                   list DX=None, list DY=None, list DZ=None,
+                                   limit_vpoly=None,
                                    double margin=_VSMALL):
     """ Return the desired submesh indicated by the limits (DX,DY,DZ),
     for the desired resolution (dX,dY,dZ)
     """
     cdef double[::1] X, Y, Z
-    cdef double dXr, dYr, dZr, dV
-    cdef np.ndarray[long,ndim=1] indX, indY, indZ
-    cdef int NX, NY, NZ, Xn, Yn, Zn
-    cdef np.ndarray[double,ndim=2] Pts
-    cdef np.ndarray[long,ndim=1] ind
+    cdef double dXr, dYr, reso_z, res3d
+    cdef np.ndarray[int64_t,ndim=1] indX, indY, indZ
+    cdef int NX, NY, Xn, Yn, Zn
+    cdef np.ndarray[double,ndim=2] pts
+    cdef np.ndarray[int64_t,ndim=1] ind
 
     # Get the actual X, Y and Z resolutions and mesh elements
     X, dXr, indX, NX = discretize_line1d(XMinMax, dX, DX, Lim=True,
                                                 margin=margin)
     Y, dYr, indY, NY = discretize_line1d(YMinMax, dY, DY, Lim=True,
                                                 margin=margin)
-    Z, dZr, indZ, NZ = discretize_line1d(ZMinMax, dZ, DZ, Lim=True,
+    Z, reso_z, indZ, _ = discretize_line1d(ZMinMax, dZ, DZ, Lim=True,
                                                 margin=margin)
     Xn, Yn, Zn = len(X), len(Y), len(Z)
 
-    Pts = np.array([np.tile(X,(Yn*Zn,1)).flatten(),
+    pts = np.array([np.tile(X,(Yn*Zn,1)).flatten(),
                     np.tile(np.repeat(Y,Xn),(Zn,1)).flatten(),
                     np.repeat(Z,Xn*Yn)])
     ind = np.repeat(NX*NY*indZ,Xn*Yn) + \
       np.tile(np.repeat(NX*indY,Xn),(Zn,1)).flatten() + \
       np.tile(indX,(Yn*Zn,1)).flatten()
-    dV = dXr*dYr*dZr
+    res3d = dXr*dYr*reso_z
 
-    if VPoly is not None:
-        indin = Path(VPoly.T).contains_points(Pts[1:,:].T, transform=None,
-                                              radius=0.0)
-        Pts, ind = Pts[:,indin], ind[indin]
+    if limit_vpoly is not None:
+        indin = Path(limit_vpoly.T).contains_points(pts[1:,:].T,
+                                                    transform=None,
+                                                    radius=0.0)
+        pts, ind = pts[:,indin], ind[indin]
 
-    return Pts, dV, ind.astype(int), dXr, dYr, dZr
+    return pts, res3d, ind.astype(np.int64), dXr, dYr, reso_z
 
 
 def _Ves_Vmesh_Lin_SubFromInd_cython(double dX, double dY, double dZ,
                                      double[::1] XMinMax, double[::1] YMinMax,
                                      double[::1] ZMinMax,
-                                     np.ndarray[long,ndim=1] ind,
+                                     np.ndarray[int64_t,ndim=1] ind,
                                      double margin=_VSMALL):
     """ Return the desired submesh indicated by the limits (DX,DY,DZ),
     for the desired resolution (dX,dY,dZ)
     """
 
     cdef np.ndarray[double,ndim=1] X, Y, Z
-    cdef double dXr, dYr, dZr, dV
-    cdef long[::1] bla
-    cdef np.ndarray[long,ndim=1] indX, indY, indZ
-    cdef int NX, NY, NZ, Xn, Yn, Zn
-    cdef np.ndarray[double,ndim=2] Pts
+    cdef double dXr, dYr, reso_z, res3d
+    cdef np.ndarray[int64_t,ndim=1] indX, indY, indZ
+    cdef int NX, NY
+    cdef np.ndarray[double,ndim=2] pts
 
     # Get the actual X, Y and Z resolutions and mesh elements
-    X, dXr, bla, NX = discretize_line1d(XMinMax, dX, None, Lim=True,
+    X, dXr, _, NX = discretize_line1d(XMinMax, dX, None, Lim=True,
                                                margin=margin)
-    Y, dYr, bla, NY = discretize_line1d(YMinMax, dY, None, Lim=True,
+    Y, dYr, _, NY = discretize_line1d(YMinMax, dY, None, Lim=True,
                                                margin=margin)
-    Z, dZr, bla, NZ = discretize_line1d(ZMinMax, dZ, None, Lim=True,
+    Z, reso_z, _, _ = discretize_line1d(ZMinMax, dZ, None, Lim=True,
                                                margin=margin)
 
     indZ = ind // (NX*NY)
     indY = (ind - NX*NY*indZ) // NX
     indX = ind - NX*NY*indZ - NX*indY
-    Pts = np.array([X[indX.astype(int)],
-                    Y[indY.astype(int)],
-                    Z[indZ.astype(int)]])
-    dV = dXr*dYr*dZr
+    pts = np.array([X[indX.astype(np.int64)],
+                    Y[indY.astype(np.int64)],
+                    Z[indZ.astype(np.int64)]])
+    res3d = dXr*dYr*reso_z
 
-    return Pts, dV, dXr, dYr, dZr
+    return pts, res3d, dXr, dYr, reso_z
 
 
 
@@ -1242,7 +1368,7 @@ def _getBoundsinter2AngSeg(bool Full, double Phi0, double Phi1,
     to [Phi0,Phi1])
     """
     if Full:
-        Bounds = [[DPhi0,DPhi1]] if DPhi0<=DPhi1 else [[-Cpi,DPhi1],[DPhi0,Cpi]]
+        Bounds = [[DPhi0,DPhi1]] if DPhi0<=DPhi1 else [[-c_pi,DPhi1],[DPhi0,c_pi]]
         inter = True
         Faces = [None, None]
 
@@ -1295,13 +1421,13 @@ def _getBoundsinter2AngSeg(bool Full, double Phi0, double Phi1,
             else:
                 inter = True
                 if DPhi0>=Phi0 and DPhi1>=Phi0:
-                    Bounds = [[Phi0,DPhi1],[DPhi0,Cpi],[-Cpi,Phi1]]
+                    Bounds = [[Phi0,DPhi1],[DPhi0,c_pi],[-c_pi,Phi1]]
                     Faces = [True,True]
                 elif DPhi0<=Phi1 and DPhi1<=Phi1:
-                    Bounds = [[Phi0,Cpi],[-Cpi,DPhi1],[DPhi0,Phi1]]
+                    Bounds = [[Phi0,c_pi],[-c_pi,DPhi1],[DPhi0,Phi1]]
                     Faces = [True,True]
                 else:
-                    Bounds = [[None,Cpi],[-Cpi,None]]
+                    Bounds = [[None,c_pi],[-c_pi,None]]
                     Bounds[0][0] = Phi0 if DPhi0<=Phi0 else DPhi0
                     Bounds[1][1] = Phi1 if DPhi1>=Phi1 else DPhi1
                     Faces[0] = DPhi0<=Phi0
@@ -1309,41 +1435,38 @@ def _getBoundsinter2AngSeg(bool Full, double Phi0, double Phi1,
     return inter, Bounds, Faces
 
 
-
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_Tor_SubFromD_cython(double dL, double dRPhi,
                                    double[:,::1] VPoly,
-                                   DR=None, DZ=None, DPhi=None,
+                                   DR=None,
+                                   DZ=None,
+                                   DPhi=None,
                                    double DIn=0., VIn=None, PhiMinMax=None,
                                    str Out='(X,Y,Z)', double margin=_VSMALL):
     """ Return the desired surfacic submesh indicated by the limits (DR,DZ,DPhi)
     for the desired resolution (dR,dZ,dRphi)
     """
-    cdef double[::1] R, Z, dPhir, NRPhi#, dPhi, NRZPhi_cum0, indPhi, phi
-    cdef double dRr0, dRr, dZr, DPhi0, DPhi1, DDPhi, DPhiMinMax
+    cdef double[::1] dPhir, NRPhi#, dPhi, NRZPhi_cum0, indPhi, phi
+    cdef double DPhi0, DPhi1, DDPhi, DPhiMinMax
     cdef double abs0, abs1, phi, indiijj
-    cdef long[::1] indR0, indR, indZ, Phin, NRPhi0, Indin
-    cdef int NR0, NR, NZ, Rn, Zn, nRPhi0, indR0ii, ii, jj0=0, jj, nPhi0, nPhi1
-    cdef int zz, NP, NRPhi_int, Rratio, Ln
-    cdef np.ndarray[double,ndim=2] Pts, indI, PtsCross, VPbis
+    cdef int64_t[::1] indR0, indR, indZ, Phin, NRPhi0, Indin
+    cdef int NR0, nRPhi0, indR0ii, ii, jj0=0, jj, nphi0, nphi1
+    cdef int npts_disc, radius_ratio, Ln
+    cdef np.ndarray[double,ndim=2] pts, indI, ptsCross, VPbis
     cdef np.ndarray[double,ndim=1] R0, dS, ind, dLr, Rref, dRPhir, iii
-    cdef np.ndarray[long,ndim=1] indL, NL, indok
+    cdef np.ndarray[int64_t,ndim=1] indL, NL, indok
 
     # To avoid warnings:
     indI = np.empty((1,1))
     # Pre-format input
     if PhiMinMax is None:
-        PhiMinMax = [-Cpi,Cpi]
-        DPhiMinMax = 2.*Cpi
+        PhiMinMax = [-c_pi,c_pi]
+        DPhiMinMax = _TWOPI
         Full = True
     else:
-        PhiMinMax = [Catan2(Csin(PhiMinMax[0]),Ccos(PhiMinMax[0])),
-                     Catan2(Csin(PhiMinMax[1]),Ccos(PhiMinMax[1]))]
+        PhiMinMax = [c_atan2(c_sin(PhiMinMax[0]),c_cos(PhiMinMax[0])),
+                     c_atan2(c_sin(PhiMinMax[1]),c_cos(PhiMinMax[1]))]
         DPhiMinMax = PhiMinMax[1]-PhiMinMax[0] if PhiMinMax[1]>=PhiMinMax[0] \
-          else 2.*Cpi + PhiMinMax[1] - PhiMinMax[0]
+          else _TWOPI + PhiMinMax[1] - PhiMinMax[0]
         Full = False
 
     # Get the limits if any (and make sure to replace them in the proper
@@ -1351,13 +1474,13 @@ def _Ves_Smesh_Tor_SubFromD_cython(double dL, double dRPhi,
     if DPhi is None:
         DPhi0, DPhi1 = PhiMinMax[0], PhiMinMax[1]
     else:
-        DPhi0 = PhiMinMax[0] if DPhi[0] is None else Catan2(Csin(DPhi[0]),
-                                                            Ccos(DPhi[0]))
-        DPhi1 = PhiMinMax[1] if DPhi[1] is None else Catan2(Csin(DPhi[1]),
-                                                            Ccos(DPhi[1]))
-    DDPhi = DPhi1-DPhi0 if DPhi1>DPhi0 else 2.*Cpi+DPhi1-DPhi0
+        DPhi0 = PhiMinMax[0] if DPhi[0] is None else c_atan2(c_sin(DPhi[0]),
+                                                            c_cos(DPhi[0]))
+        DPhi1 = PhiMinMax[1] if DPhi[1] is None else c_atan2(c_sin(DPhi[1]),
+                                                            c_cos(DPhi[1]))
+    DDPhi = DPhi1-DPhi0 if DPhi1>DPhi0 else _TWOPI+DPhi1-DPhi0
 
-    inter, Bounds, Faces = _getBoundsinter2AngSeg(Full, PhiMinMax[0],
+    inter, Bounds, _ = _getBoundsinter2AngSeg(Full, PhiMinMax[0],
                                                   PhiMinMax[1], DPhi0, DPhi1)
 
     if inter:
@@ -1366,38 +1489,48 @@ def _Ves_Smesh_Tor_SubFromD_cython(double dL, double dRPhi,
         nBounds = len(Bounds)
         for ii in range(0,nBounds):
             if BC[ii][0]<PhiMinMax[0]:
-                BC[ii][0] += 2.*Cpi
+                BC[ii][0] += _TWOPI
             if BC[ii][1]<=PhiMinMax[0]:
-                BC[ii][1] += 2.*Cpi
+                BC[ii][1] += _TWOPI
 
         # Get the actual R and Z resolutions and mesh elements
-        PtsCross, dLr, indL, \
+        ptsCross, dLr, indL, \
           NL, Rref, VPbis = discretize_vpoly(VPoly, dL, D1=None, D2=None,
                                              margin=margin, DIn=DIn, VIn=VIn)
         R0 = np.copy(Rref)
         NR0 = R0.size
-        indin = np.ones((PtsCross.shape[1],),dtype=bool)
+        indin = np.ones((ptsCross.shape[1],),dtype=bool)
         if DR is not None:
-            indin = indin & (R0>=DR[0]) & (R0<=DR[1])
+            if DR[0] is not None:
+                indin = indin & (R0 >= DR[0])
+            if DR[1] is not None:
+                indin = indin & (R0 <= DR[1])
         if DZ is not None:
-            indin = indin & (PtsCross[1,:]>=DZ[0]) & (PtsCross[1,:]<=DZ[1])
-        PtsCross, dLr, indL, Rref = PtsCross[:,indin], dLr[indin], \
-          indL[indin], Rref[indin]
+            if DZ[0] is not None:
+                indin = indin & (ptsCross[1,:] >= DZ[0])
+            if DZ[1] is not None:
+                indin = indin & (ptsCross[1,:] <= DZ[1])
+
+        ptsCross = ptsCross[:,indin]
+        dLr = dLr[indin]
+        indL = indL[indin]
+        Rref = Rref[indin]
+
         Ln = indin.sum()
-        Indin = indin.nonzero()[0].astype(np.long)
+        Indin = indin.nonzero()[0].astype(np.int64)
 
         dRPhir, dPhir = np.empty((Ln,)), np.empty((Ln,))
-        Phin = np.zeros((Ln,),dtype=int)
+        Phin = np.zeros((Ln,),dtype=np.int64)
         NRPhi = np.empty((Ln,))
-        NRPhi0 = np.zeros((Ln,),dtype=int)
+        NRPhi0 = np.zeros((Ln,),dtype=np.int64)
         nRPhi0, indR0ii = 0, 0
-        NP, NPhimax = 0, 0
-        Rratio = int(Cceil(np.max(Rref)/np.min(Rref)))
-        indBounds = np.empty((2,nBounds),dtype=int)
+        npts_disc = 0
+        radius_ratio = int(c_ceil(np.max(Rref)/np.min(Rref)))
+        indBounds = np.empty((2,nBounds),dtype=np.int64)
         for ii in range(0,Ln):
             # Get the actual RPhi resolution and Phi mesh elements
             # (! depends on R!)
-            NRPhi[ii] = Cceil(DPhiMinMax*Rref[ii]/dRPhi)
+            NRPhi[ii] = c_ceil(DPhiMinMax*Rref[ii]/dRPhi)
             NRPhi_int = int(NRPhi[ii])
             dPhir[ii] = DPhiMinMax/NRPhi[ii]
             dRPhir[ii] = dPhir[ii]*Rref[ii]
@@ -1407,46 +1540,46 @@ def _Ves_Smesh_Tor_SubFromD_cython(double dL, double dRPhi,
                     indR0ii = jj0
                     break
                 else:
-                    nRPhi0 += <long>Cceil(DPhiMinMax*R0[jj0]/dRPhi)
+                    nRPhi0 += <int64_t>c_ceil(DPhiMinMax*R0[jj0]/dRPhi)
                     NRPhi0[ii] = nRPhi0
             # Get indices of phi
             # Get the extreme indices of the mesh elements that really need to
             # be created within those limits
             for kk in range(0,nBounds):
                 abs0 = BC[kk][0]-PhiMinMax[0]
-                if abs0-dPhir[ii]*Cfloor(abs0/dPhir[ii])<margin*dPhir[ii]:
-                    nPhi0 = int(Cround(abs0/dPhir[ii]))
+                if abs0-dPhir[ii]*c_floor(abs0/dPhir[ii])<margin*dPhir[ii]:
+                    nphi0 = int(c_round(abs0/dPhir[ii]))
                 else:
-                    nPhi0 = int(Cfloor(abs0/dPhir[ii]))
+                    nphi0 = int(c_floor(abs0/dPhir[ii]))
                 abs1 = BC[kk][1]-PhiMinMax[0]
-                if abs1-dPhir[ii]*Cfloor(abs1/dPhir[ii])<margin*dPhir[ii]:
-                    nPhi1 = int(Cround(abs1/dPhir[ii])-1)
+                if abs1-dPhir[ii]*c_floor(abs1/dPhir[ii])<margin*dPhir[ii]:
+                    nphi1 = int(c_round(abs1/dPhir[ii])-1)
                 else:
-                    nPhi1 = int(Cfloor(abs1/dPhir[ii]))
-                indBounds[0,kk] = nPhi0
-                indBounds[1,kk] = nPhi1
-                Phin[ii] += nPhi1+1-nPhi0
+                    nphi1 = int(c_floor(abs1/dPhir[ii]))
+                indBounds[0,kk] = nphi0
+                indBounds[1,kk] = nphi1
+                Phin[ii] += nphi1+1-nphi0
 
             if ii==0:
-                indI = np.nan*np.ones((Ln,Phin[ii]*Rratio+1))
+                indI = np.nan*np.ones((Ln,Phin[ii]*radius_ratio+1))
             jj = 0
             for kk in range(0,nBounds):
                 for kkb in range(indBounds[0,kk],indBounds[1,kk]+1):
                     indI[ii,jj] = <double>( kkb )
                     jj += 1
-            NP += Phin[ii]
+            npts_disc += Phin[ii]
 
         # Finish counting to get total number of points
         if jj0<=NR0-1:
             for jj0 in range(indR0ii,NR0):
-                nRPhi0 += <long>Cceil(DPhiMinMax*R0[jj0]/dRPhi)
+                nRPhi0 += <int64_t>c_ceil(DPhiMinMax*R0[jj0]/dRPhi)
 
-        # Compute Pts, dV and ind
-        Pts = np.nan*np.ones((3,NP))
-        ind = np.nan*np.ones((NP,))
-        dS = np.nan*np.ones((NP,))
-        # This triple loop is the longest part, it takes ~90% of the CPU time
-        NP = 0
+        # Compute pts, res3d and ind
+        pts = np.nan*np.ones((3,npts_disc))
+        ind = np.nan*np.ones((npts_disc,))
+        dS = np.nan*np.ones((npts_disc,))
+        # This triple loop is the int64_test part, it takes ~90% of the CPU time
+        npts_disc = 0
         if Out.lower()=='(x,y,z)':
             for ii in range(0,Ln):
                 # Some rare cases with doubles have to be eliminated:
@@ -1454,87 +1587,83 @@ def _Ves_Smesh_Tor_SubFromD_cython(double dL, double dRPhi,
                 for jj in range(0,len(iii)):
                     indiijj = iii[jj]
                     phi = PhiMinMax[0] + (0.5+indiijj)*dPhir[ii]
-                    Pts[0,NP] = PtsCross[0,ii]*Ccos(phi)
-                    Pts[1,NP] = PtsCross[0,ii]*Csin(phi)
-                    Pts[2,NP] = PtsCross[1,ii]
-                    ind[NP] = NRPhi0[ii] + indiijj
-                    dS[NP] = dLr[ii]*dRPhir[ii]
-                    NP += 1
+                    pts[0,npts_disc] = ptsCross[0,ii]*c_cos(phi)
+                    pts[1,npts_disc] = ptsCross[0,ii]*c_sin(phi)
+                    pts[2,npts_disc] = ptsCross[1,ii]
+                    ind[npts_disc] = NRPhi0[ii] + indiijj
+                    dS[npts_disc] = dLr[ii]*dRPhir[ii]
+                    npts_disc += 1
         else:
             for ii in range(0,Ln):
                 iii = np.unique(indI[ii,~np.isnan(indI[ii,:])])
                 for jj in range(0,len(iii)):
                     indiijj = iii[jj]
-                    Pts[0,NP] = PtsCross[0,ii]
-                    Pts[1,NP] = PtsCross[1,ii]
-                    Pts[2,NP] = PhiMinMax[0] + (0.5+indiijj)*dPhir[ii]
-                    ind[NP] = NRPhi0[ii] + indiijj
-                    dS[NP] = dLr[ii]*dRPhir[ii]
-                    NP += 1
-        indok = (~np.isnan(ind)).nonzero()[0].astype(np.long)
+                    pts[0,npts_disc] = ptsCross[0,ii]
+                    pts[1,npts_disc] = ptsCross[1,ii]
+                    pts[2,npts_disc] = PhiMinMax[0] + (0.5+indiijj)*dPhir[ii]
+                    ind[npts_disc] = NRPhi0[ii] + indiijj
+                    dS[npts_disc] = dLr[ii]*dRPhir[ii]
+                    npts_disc += 1
+        indok = (~np.isnan(ind)).nonzero()[0].astype(np.int64)
         ind = ind[indok]
         dS = dS[indok]
         if len(indok)==1:
-            Pts = Pts[:,indok].reshape((3,1))
+            pts = pts[:,indok].reshape((3,1))
         else:
-            Pts = Pts[:,indok]
+            pts = pts[:,indok]
     else:
-        Pts, dS, ind, NL, Rref, dRPhir, nRPhi0 = np.ones((3,0)), np.ones((0,)),\
+        pts, dS, ind, NL, Rref, dRPhir, nRPhi0 = np.ones((3,0)), np.ones((0,)),\
           np.ones((0,)), np.nan*np.ones((VPoly.shape[1]-1,)),\
           np.ones((0,)), np.ones((0,)), 0
-    return np.ascontiguousarray(Pts), dS, ind.astype(int), NL, dLr, Rref, dRPhir, nRPhi0, VPbis
+    return np.ascontiguousarray(pts), dS, ind.astype(np.int64), NL, dLr, Rref, dRPhir, nRPhi0, VPbis
 
 
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_Tor_SubFromInd_cython(double dL, double dRPhi,
-                                     double[:,::1] VPoly, long[::1] ind,
+                                     double[:,::1] VPoly, int64_t[::1] ind,
                                      double DIn=0., VIn=None, PhiMinMax=None,
                                      str Out='(X,Y,Z)', double margin=_VSMALL):
     """ Return the desired submesh indicated by the (numerical) indices,
     for the desired resolution (dR,dZ,dRphi)
     """
     cdef double[::1] dRPhirRef, dPhir
-    cdef long[::1] indL, NRPhi0, NRPhi
-    cdef long NR, NZ, Rn, Zn, NP=len(ind), Rratio
-    cdef int ii=0, jj=0, iiL, iiphi, Ln, nn=0, kk=0, nRPhi0
+    cdef int64_t[::1] indL, NRPhi0, NRPhi
+    cdef int64_t  NP=len(ind), radius_ratio
+    cdef int ii=0, jj=0, iiL, iiphi, Ln, nRPhi0
     cdef double[:,::1] Phi
-    cdef np.ndarray[double,ndim=2] Pts=np.empty((3,NP)), indI, PtsCross, VPbis
-    cdef np.ndarray[double,ndim=1] R0, dS=np.empty((NP,)), dLr, dRPhir, Rref
-    cdef np.ndarray[long,ndim=1] NL
+    cdef np.ndarray[double,ndim=2] pts=np.empty((3,NP)), ptsCross, VPbis
+    cdef np.ndarray[double,ndim=1] dS=np.empty((NP,)), dLr, dRPhir, Rref
+    cdef np.ndarray[int64_t,ndim=1] NL
 
     # Pre-format input
     if PhiMinMax is None:
-        PhiMinMax = [-Cpi,Cpi]
-        DPhiMinMax = 2.*Cpi
+        PhiMinMax = [-c_pi,c_pi]
+        DPhiMinMax = _TWOPI
     else:
-        PhiMinMax = [Catan2(Csin(PhiMinMax[0]), Ccos(PhiMinMax[0])),
-                     Catan2(Csin(PhiMinMax[1]), Ccos(PhiMinMax[1]))]
+        PhiMinMax = [c_atan2(c_sin(PhiMinMax[0]), c_cos(PhiMinMax[0])),
+                     c_atan2(c_sin(PhiMinMax[1]), c_cos(PhiMinMax[1]))]
         if PhiMinMax[1]>=PhiMinMax[0]:
             DPhiMinMax = PhiMinMax[1]-PhiMinMax[0]
         else:
-            DPhiMinMax = 2.*Cpi + PhiMinMax[1] - PhiMinMax[0]
+            DPhiMinMax = _TWOPI + PhiMinMax[1] - PhiMinMax[0]
 
 
     # Get the actual R and Z resolutions and mesh elements
-    PtsCross, dLrRef, indL,\
+    ptsCross, dLrRef, indL,\
       NL, RrefRef, VPbis = discretize_vpoly(VPoly, dL, D1=None, D2=None,
                                             margin=margin, DIn=DIn, VIn=VIn)
     Ln = dLrRef.size
     # Number of Phi per R
     dRPhirRef, dPhir, dRPhir = np.empty((Ln,)), np.empty((Ln,)), -np.ones((Ln,))
     dLr, Rref = -np.ones((Ln,)), -np.ones((Ln,))
-    NRPhi, NRPhi0 = np.empty((Ln,),dtype=int), np.empty((Ln,),dtype=int)
-    Rratio = int(Cceil(np.max(RrefRef)/np.min(RrefRef)))
+    NRPhi, NRPhi0 = np.empty((Ln,),dtype=np.int64), np.empty((Ln,),dtype=np.int64)
+    radius_ratio = int(c_ceil(np.max(RrefRef)/np.min(RrefRef)))
     for ii in range(0,Ln):
-        NRPhi[ii] = <long>(Cceil(DPhiMinMax*RrefRef[ii]/dRPhi))
+        NRPhi[ii] = <int64_t>(c_ceil(DPhiMinMax*RrefRef[ii]/dRPhi))
         dRPhirRef[ii] = DPhiMinMax*RrefRef[ii]/<double>(NRPhi[ii])
         dPhir[ii] = DPhiMinMax/<double>(NRPhi[ii])
         if ii==0:
             NRPhi0[ii] = 0
-            Phi = np.empty((Ln,NRPhi[ii]*Rratio+1))
+            Phi = np.empty((Ln,NRPhi[ii]*radius_ratio+1))
         else:
             NRPhi0[ii] = NRPhi0[ii-1] + NRPhi[ii-1]
         for jj in range(0,NRPhi[ii]):
@@ -1548,9 +1677,9 @@ def _Ves_Smesh_Tor_SubFromInd_cython(double dL, double dRPhi,
                     break
             iiL = jj-1
             iiphi = ind[ii] - NRPhi0[iiL]
-            Pts[0,ii] = PtsCross[0,iiL]*Ccos(Phi[iiL,iiphi])
-            Pts[1,ii] = PtsCross[0,iiL]*Csin(Phi[iiL,iiphi])
-            Pts[2,ii] = PtsCross[1,iiL]
+            pts[0,ii] = ptsCross[0,iiL]*c_cos(Phi[iiL,iiphi])
+            pts[1,ii] = ptsCross[0,iiL]*c_sin(Phi[iiL,iiphi])
+            pts[2,ii] = ptsCross[1,iiL]
             dS[ii] = dLrRef[iiL]*dRPhirRef[iiL]
             if dRPhir[iiL]==-1.:
                 dRPhir[iiL] = dRPhirRef[iiL]
@@ -1564,16 +1693,16 @@ def _Ves_Smesh_Tor_SubFromInd_cython(double dL, double dRPhi,
                     break
             iiL = jj-1
             iiphi = ind[ii] - NRPhi0[iiL]
-            Pts[0,ii] = PtsCross[0,iiL]
-            Pts[1,ii] = PtsCross[1,iiL]
-            Pts[2,ii] = Phi[iiL,iiphi]
+            pts[0,ii] = ptsCross[0,iiL]
+            pts[1,ii] = ptsCross[1,iiL]
+            pts[2,ii] = Phi[iiL,iiphi]
             dS[ii] = dLrRef[iiL]*dRPhirRef[iiL]
             if dRPhir[iiL]==-1.:
                 dRPhir[iiL] = dRPhirRef[iiL]
                 dLr[iiL] = dLrRef[iiL]
                 Rref[iiL] = RrefRef[iiL]
-    return Pts, dS, NL, dLr[dLr>-0.5], Rref[Rref>-0.5], \
-      dRPhir[dRPhir>-0.5], <long>nRPhi0, VPbis
+    return pts, dS, NL, dLr[dLr>-0.5], Rref[Rref>-0.5], \
+      dRPhir[dRPhir>-0.5], <int64_t>nRPhi0, VPbis
 
 
 
@@ -1582,10 +1711,6 @@ def _Ves_Smesh_Tor_SubFromInd_cython(double dL, double dRPhi,
 #       Meshing - Surface - TorStruct
 ########################################################
 
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
                                          double dRPhi,
                                          double[:,::1] VPoly,
@@ -1600,25 +1725,25 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
     """
     cdef double Dphi, dR0r=0., dZ0r=0.
     cdef int NR0=0, NZ0=0, R0n, Z0n, NRPhi0
-    cdef double[::1] phiMinMax = np.array([Catan2(Csin(PhiMinMax[0]),
-                                                  Ccos(PhiMinMax[0])),
-                                           Catan2(Csin(PhiMinMax[1]),
-                                                  Ccos(PhiMinMax[1]))])
+    cdef double[::1] phiMinMax = np.array([c_atan2(c_sin(PhiMinMax[0]),
+                                                  c_cos(PhiMinMax[0])),
+                                           c_atan2(c_sin(PhiMinMax[1]),
+                                                  c_cos(PhiMinMax[1]))])
     cdef np.ndarray[double, ndim=1] R0, Z0, dsF, dSM, dLr, Rref, dRPhir, dS
-    cdef np.ndarray[long,ndim=1] indR0, indZ0, iind, iindF, indM, NL, ind
+    cdef np.ndarray[int64_t,ndim=1] indR0, indZ0, iind, iindF, indM, NL, ind
     cdef np.ndarray[double,ndim=2] ptsrz, pts, PtsM, VPbis, Pts
     cdef list LPts=[], LdS=[], Lind=[]
 
     # Pre-format input
     if PhiMinMax is None:
-        PhiMinMax = np.array([-Cpi,Cpi])
-        DPhiMinMax = 2.*Cpi
+        PhiMinMax = np.array([-c_pi,c_pi])
+        DPhiMinMax = _TWOPI
         Full = True
     else:
-        PhiMinMax = np.array([Catan2(Csin(PhiMinMax[0]),Ccos(PhiMinMax[0])),
-                              Catan2(Csin(PhiMinMax[1]),Ccos(PhiMinMax[1]))])
+        PhiMinMax = np.array([c_atan2(c_sin(PhiMinMax[0]),c_cos(PhiMinMax[0])),
+                              c_atan2(c_sin(PhiMinMax[1]),c_cos(PhiMinMax[1]))])
         DPhiMinMax = PhiMinMax[1]-PhiMinMax[0] if PhiMinMax[1]>=PhiMinMax[0]\
-          else 2.*Cpi + PhiMinMax[1] - PhiMinMax[0]
+          else _TWOPI + PhiMinMax[1] - PhiMinMax[0]
         Full = False
 
     # Get the limits if any and make sure to replace them in the proper quadrant
@@ -1626,10 +1751,10 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
         DPhi0, DPhi1 = PhiMinMax[0], PhiMinMax[1]
     else:
         DPhi0 = PhiMinMax[0] if DPhi[0] is None \
-          else Catan2(Csin(DPhi[0]),Ccos(DPhi[0]))
+          else c_atan2(c_sin(DPhi[0]),c_cos(DPhi[0]))
         DPhi1 = PhiMinMax[1] if DPhi[1] is None \
-          else Catan2(Csin(DPhi[1]),Ccos(DPhi[1]))
-    DDPhi = DPhi1-DPhi0 if DPhi1>DPhi0 else 2.*Cpi+DPhi1-DPhi0
+          else c_atan2(c_sin(DPhi[1]),c_cos(DPhi[1]))
+    DDPhi = DPhi1-DPhi0 if DPhi1>DPhi0 else _TWOPI+DPhi1-DPhi0
 
     inter, Bounds, Faces = _getBoundsinter2AngSeg(Full, PhiMinMax[0],
                                                   PhiMinMax[1], DPhi0, DPhi1)
@@ -1639,9 +1764,9 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
         nBounds = len(Bounds)
         for ii in range(0,nBounds):
             if BC[ii][0]<PhiMinMax[0]:
-                BC[ii][0] += 2.*Cpi
+                BC[ii][0] += _TWOPI
             if BC[ii][1]<=PhiMinMax[0]:
-                BC[ii][1] += 2.*Cpi
+                BC[ii][1] += _TWOPI
 
         # Required distance effective at max R
         Dphi = DIn/np.max(VPoly[0,:]) if DIn!=0. else 0.
@@ -1670,8 +1795,8 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
         # First face
         if Faces[0]:
             if Out.lower()=='(x,y,z)':
-                pts = np.array([ptsrz[0,:]*Ccos(phiMinMax[0]+Dphi),
-                                ptsrz[0,:]*Csin(phiMinMax[0]+Dphi),
+                pts = np.array([ptsrz[0,:]*c_cos(phiMinMax[0]+Dphi),
+                                ptsrz[0,:]*c_sin(phiMinMax[0]+Dphi),
                                 ptsrz[1,:]])
             else:
                 pts = np.array([ptsrz[0,:],
@@ -1688,7 +1813,7 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
           dRPhir, nRPhi0,\
           VPbis = _Ves_Smesh_Tor_SubFromD_cython(dL, dRPhi, VPoly,
                                                  DR=DR, DZ=DZ,
-                                                 DPhi=[DPhi0,DPhi1],
+                                                 DPhi=[DPhi0, DPhi1],
                                                  DIn=DIn, VIn=VIn,
                                                  PhiMinMax=phiMinMax,
                                                  Out=Out, margin=margin)
@@ -1704,8 +1829,8 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
         # Second face
         if Faces[1]:
             if Out.lower()=='(x,y,z)':
-                pts = np.array([ptsrz[0,:]*Ccos(phiMinMax[1]-Dphi),
-                                ptsrz[0,:]*Csin(phiMinMax[1]-Dphi),
+                pts = np.array([ptsrz[0,:]*c_cos(phiMinMax[1]-Dphi),
+                                ptsrz[0,:]*c_sin(phiMinMax[1]-Dphi),
                                 ptsrz[1,:]])
             else:
                 pts = np.array([ptsrz[0,:],
@@ -1722,12 +1847,12 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
             dS = LdS[0]
         else:
             Pts = np.concatenate(tuple(LPts),axis=1)
-            ind = np.concatenate(tuple(Lind)).astype(int)
+            ind = np.concatenate(tuple(Lind)).astype(np.int64)
             dS = np.concatenate(tuple(LdS))
 
     else:
         Pts, dS, ind, NL, Rref = np.ones((3,0)), np.ones((0,)),\
-          np.ones((0,),dtype=int), np.ones((0,),dtype=int),\
+          np.ones((0,),dtype=np.int64), np.ones((0,),dtype=np.int64),\
           np.nan*np.ones((VPoly.shape[1]-1,))
         dLr, dR0r, dZ0r, dRPhir, VPbis = np.ones((0,)), 0., 0.,\
           np.ones((0,)), np.asarray(VPoly)
@@ -1735,13 +1860,9 @@ def _Ves_Smesh_TorStruct_SubFromD_cython(double[::1] PhiMinMax, double dL,
     return Pts, dS, ind, NL, dLr, Rref, dR0r, dZ0r, dRPhir, VPbis
 
 
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_TorStruct_SubFromInd_cython(double[::1] PhiMinMax, double dL,
                                            double dRPhi, double[:,::1] VPoly,
-                                           np.ndarray[long,ndim=1] ind,
+                                           np.ndarray[int64_t,ndim=1] ind,
                                            double DIn=0., VIn=None,
                                            str Out='(X,Y,Z)',
                                            double margin=_VSMALL):
@@ -1749,12 +1870,12 @@ def _Ves_Smesh_TorStruct_SubFromInd_cython(double[::1] PhiMinMax, double dL,
     for the desired resolution (dR,dZ,dRphi) """
     cdef double Dphi, dR0r, dZ0r
     cdef int NR0, NZ0, R0n, Z0n, NRPhi0
-    cdef double[::1] phiMinMax = np.array([Catan2(Csin(PhiMinMax[0]),
-                                                  Ccos(PhiMinMax[0])),
-                                           Catan2(Csin(PhiMinMax[1]),
-                                                  Ccos(PhiMinMax[1]))])
+    cdef double[::1] phiMinMax = np.array([c_atan2(c_sin(PhiMinMax[0]),
+                                                  c_cos(PhiMinMax[0])),
+                                           c_atan2(c_sin(PhiMinMax[1]),
+                                                  c_cos(PhiMinMax[1]))])
     cdef np.ndarray[double, ndim=1] R0, Z0, dsF, dSM, dLr, Rref, dRPhir, dS
-    cdef np.ndarray[long,ndim=1] bla, indR0, indZ0, iind, iindF, indM, NL
+    cdef np.ndarray[int64_t,ndim=1] bla, indR0, indZ0, iind, iindF, indM, NL
     cdef np.ndarray[double,ndim=2] ptsrz, pts, PtsM, VPbis, Pts
     cdef list LPts=[], LdS=[], Lind=[]
 
@@ -1787,8 +1908,8 @@ def _Ves_Smesh_TorStruct_SubFromInd_cython(double[::1] PhiMinMax, double dL,
         indZ0 = ind[ii] // NR0
         indR0 = (ind[ii]-indZ0*NR0)
         if Out.lower()=='(x,y,z)':
-            pts = np.array([R0[indR0]*Ccos(phiMinMax[0]+Dphi),
-                            R0[indR0]*Csin(phiMinMax[0]+Dphi), Z0[indZ0]])
+            pts = np.array([R0[indR0]*c_cos(phiMinMax[0]+Dphi),
+                            R0[indR0]*c_sin(phiMinMax[0]+Dphi), Z0[indZ0]])
         else:
             pts = np.array([R0[indR0], Z0[indZ0],
                             (phiMinMax[0]+Dphi)*np.ones((nii,))])
@@ -1812,8 +1933,8 @@ def _Ves_Smesh_TorStruct_SubFromInd_cython(double[::1] PhiMinMax, double dL,
         indZ0 = (ind[ii]-(NR0*NZ0+PtsM.shape[1])) // NR0
         indR0 = ind[ii]-(NR0*NZ0+PtsM.shape[1]) - indZ0*NR0
         if Out.lower()=='(x,y,z)':
-            pts = np.array([R0[indR0]*Ccos(phiMinMax[1]-Dphi),
-                            R0[indR0]*Csin(phiMinMax[1]-Dphi), Z0[indZ0]])
+            pts = np.array([R0[indR0]*c_cos(phiMinMax[1]-Dphi),
+                            R0[indR0]*c_sin(phiMinMax[1]-Dphi), Z0[indZ0]])
         else:
             pts = np.array([R0[indR0], Z0[indZ0],
                             (phiMinMax[1]-Dphi)*np.ones((nii,))])
@@ -1865,15 +1986,15 @@ cdef inline int _check_DLvsLMinMax(double[::1] LMinMax,
     return inter
 
 
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_Lin_SubFromD_cython(double[::1] XMinMax, double dL, double dX,
                                    double[:,::1] VPoly,
-                                   list DX=None, list DY=None, list DZ=None,
-                                   double DIn=0., VIn=None,
-                                   double margin=_VSMALL):
+                                   list DX=None,
+                                   list DY=None,
+                                   list DZ=None,
+                                   double DIn=0.,
+                                   double[:,::1] VIn=None,
+                                   double margin=_VSMALL,
+                                   ):
     """Return the desired surfacic submesh indicated by the limits (DX,DY,DZ),
     for the desired resolution (dX,dL) """
     cdef np.ndarray[double,ndim=1] X, Y0, Z0
@@ -1881,7 +2002,7 @@ def _Ves_Smesh_Lin_SubFromD_cython(double[::1] XMinMax, double dL, double dX,
     cdef int NY0, NZ0, Y0n, Z0n, NX, Xn, Ln, NR0, inter=1
     cdef np.ndarray[double,ndim=2] Pts, PtsCross, VPbis
     cdef np.ndarray[double,ndim=1] dS, dLr, Rref
-    cdef np.ndarray[long,ndim=1] indX, indY0, indZ0, indL, NL, ind
+    cdef np.ndarray[int64_t,ndim=1] indX, indY0, indZ0, indL, NL, ind
 
     # Preformat
     # Adjust limits
@@ -1896,14 +2017,13 @@ def _Ves_Smesh_Lin_SubFromD_cython(double[::1] XMinMax, double dL, double dX,
         # Get the mesh for the faces
         Y0, dY0r,\
           indY0, NY0 = discretize_line1d(np.array([np.min(VPoly[0,:]),
-                                                    np.max(VPoly[0,:])]),
-                                          dL, DL=DY, Lim=True, margin=margin)
+                                                   np.max(VPoly[0,:])]),
+                                         dL, DL=DY, Lim=True, margin=margin)
         Z0, dZ0r,\
           indZ0, NZ0 = discretize_line1d(np.array([np.min(VPoly[1,:]),
-                                                    np.max(VPoly[1,:])]),
-                                          dL, DL=DZ, Lim=True, margin=margin)
+                                                   np.max(VPoly[1,:])]),
+                                         dL, DL=DZ, Lim=True, margin=margin)
         Y0n, Z0n = len(Y0), len(Z0)
-
         # Get the actual R and Z resolutions and mesh elements
         X, dXr, indX, NX = discretize_line1d(XMinMax, dX,
                                               DL=DX,
@@ -1965,35 +2085,39 @@ def _Ves_Smesh_Lin_SubFromD_cython(double[::1] XMinMax, double dL, double dX,
     else:
         Pts, dS, ind,\
           NL, dLr, Rref = np.ones((3,0)), np.ones((0,)),\
-          np.ones((0,),dtype=int), np.ones((0,),dtype=int),\
+          np.ones((0,),dtype=np.int64), np.ones((0,),dtype=np.int64),\
           np.ones((0,)), np.ones((0,))
         dXr, dY0r, dZ0r, VPbis = 0., 0., 0., np.ones((3,0))
 
     return Pts, dS, ind, NL, dLr, Rref, dXr, dY0r, dZ0r, VPbis
 
 
-
-@cython.cdivision(True)
-@cython.wraparound(False)
-@cython.boundscheck(False)
 def _Ves_Smesh_Lin_SubFromInd_cython(double[::1] XMinMax, double dL, double dX,
-                                     double[:,::1] VPoly, np.ndarray[long,ndim=1] ind,
-                                     double DIn=0., VIn=None, double margin=_VSMALL):
-    " Return the desired surfacic submesh indicated by ind, for the desired resolution (dX,dL) "
+                                     double[:,::1] VPoly,
+                                     np.ndarray[int64_t,ndim=1] ind,
+                                     double DIn=0., VIn=None,
+                                     double margin=_VSMALL):
+    """ Return the desired surfacic submesh indicated by ind,
+    for the desired resolution (dX,dL) """
     cdef double dXr, dY0r, dZ0r
     cdef int NX, NY0, NZ0, Ln, NR0, nii
     cdef list LPts, LdS
     cdef np.ndarray[double,ndim=2] Pts, PtsCross, VPbis
     cdef np.ndarray[double,ndim=1] X, Y0, Z0, dS, dLr, Rref
-    cdef np.ndarray[long,ndim=1] indX, indY0, indZ0, indL, NL, ii
+    cdef np.ndarray[int64_t,ndim=1] indX, indY0, indZ0, indL, NL, ii
 
     # Get the mesh for the faces
-    Y0, dY0r, bla, NY0 = discretize_line1d(np.array([np.min(VPoly[0,:]),np.max(VPoly[0,:])]), dL, DL=None, Lim=True, margin=margin)
-    Z0, dZ0r, bla, NZ0 = discretize_line1d(np.array([np.min(VPoly[1,:]),np.max(VPoly[1,:])]), dL, DL=None, Lim=True, margin=margin)
+    Y0, dY0r, _, NY0 = discretize_line1d(np.array([np.min(VPoly[0, :]),
+                                                   np.max(VPoly[0,:])]),
+                                         dL, DL=None, Lim=True, margin=margin)
+    Z0, dZ0r, _, NZ0 = discretize_line1d(np.array([np.min(VPoly[1, :]),
+                                                   np.max(VPoly[1,:])]),
+                                         dL, DL=None, Lim=True, margin=margin)
 
     # Get the actual R and Z resolutions and mesh elements
-    X, dXr, bla, NX = discretize_line1d(XMinMax, dX, DL=None, Lim=True, margin=margin)
-    PtsCross, dLr, bla, NL, Rref, VPbis = discretize_vpoly(VPoly, dL,
+    X, dXr, _, NX = discretize_line1d(XMinMax, dX,
+                                      DL=None, Lim=True, margin=margin)
+    PtsCross, dLr, _, NL, Rref, VPbis = discretize_vpoly(VPoly, dL,
                                                            D1=None, D2=None,
                                                            margin=margin,
                                                            DIn=DIn, VIn=VIn)
@@ -2001,40 +2125,46 @@ def _Ves_Smesh_Lin_SubFromInd_cython(double[::1] XMinMax, double dL, double dX,
 
     LPts, LdS = [], []
     # First face
-    ii = (ind<NY0*NZ0).nonzero()[0].astype(np.long)
+    ii = (ind<NY0*NZ0).nonzero()[0].astype(np.int64)
     nii = len(ii)
     if nii>0:
         indZ0 = ind[ii] // NY0
         indY0 = (ind[ii]-indZ0*NY0)
         if nii==1:
-            LPts.append( np.array([[XMinMax[0]+DIn], [Y0[indY0]], [Z0[indZ0]]]) )
+            LPts.append( np.array([[XMinMax[0] + DIn],
+                                   [Y0[indY0]], [Z0[indZ0]]]) )
         else:
-            LPts.append( np.array([(XMinMax[0]+DIn)*np.ones((nii,)), Y0[indY0], Z0[indZ0]]) )
+            LPts.append( np.array([(XMinMax[0] + DIn)*np.ones((nii,)),
+                                   Y0[indY0], Z0[indZ0]]) )
         LdS.append( dY0r*dZ0r*np.ones((nii,)) )
 
     # Cylinder
-    ii = ((ind>=NY0*NZ0) & (ind<NY0*NZ0+NX*Ln)).nonzero()[0].astype(np.long)
+    ii = ((ind>=NY0*NZ0) & (ind<NY0*NZ0+NX*Ln)).nonzero()[0].astype(np.int64)
     nii = len(ii)
     if nii>0:
         indX = (ind[ii]-NY0*NZ0) // Ln
         indL = (ind[ii]-NY0*NZ0 - Ln*indX)
         if nii==1:
-            LPts.append( np.array([[X[indX]], [PtsCross[0,indL]], [PtsCross[1,indL]]]) )
+            LPts.append( np.array([[X[indX]],
+                                   [PtsCross[0,indL]], [PtsCross[1,indL]]]) )
             LdS.append( np.array([dXr*dLr[indL]]) )
         else:
-            LPts.append( np.array([X[indX], PtsCross[0,indL], PtsCross[1,indL]]) )
+            LPts.append( np.array([X[indX],
+                                   PtsCross[0,indL], PtsCross[1,indL]]) )
             LdS.append( dXr*dLr[indL] )
 
     # End face
-    ii = (ind >= NY0*NZ0+NX*Ln).nonzero()[0].astype(np.long)
+    ii = (ind >= NY0*NZ0+NX*Ln).nonzero()[0].astype(np.int64)
     nii = len(ii)
     if nii>0:
         indZ0 = (ind[ii]-NY0*NZ0-NX*Ln) // NY0
         indY0 = ind[ii]-NY0*NZ0-NX*Ln - NY0*indZ0
         if nii==1:
-            LPts.append( np.array([[XMinMax[1]-DIn], [Y0[indY0]], [Z0[indZ0]]]) )
+            LPts.append( np.array([[XMinMax[1] - DIn],
+                                   [Y0[indY0]], [Z0[indZ0]]]) )
         else:
-            LPts.append( np.array([(XMinMax[1]-DIn)*np.ones((nii,)), Y0[indY0], Z0[indZ0]]) )
+            LPts.append( np.array([(XMinMax[1] - DIn)*np.ones((nii,)),
+                                   Y0[indY0], Z0[indZ0]]) )
         LdS.append( dY0r*dZ0r*np.ones((nii,)) )
 
     # Format output
@@ -2075,14 +2205,18 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
                               double[:, ::1] ray_vdir,
                               double[:, ::1] ves_poly,
                               double[:, ::1] ves_norm,
-                              long[::1] lstruct_nlim=None,
+                              # np.ndarray[int64_t, ndim=1] lstruct_nlim=None,
+                              # int64_t[::1] lstruct_nlim=None, because windows sucks
+                              int64_t[::1] lstruct_nlim=None,
                               double[::1] ves_lims=None,
                               double[::1] lstruct_polyx=None,
                               double[::1] lstruct_polyy=None,
                               list lstruct_lims=None,
                               double[::1] lstruct_normx=None,
                               double[::1] lstruct_normy=None,
-                              long[::1] lnvert=None,
+                              # np.ndarray[int64_t, ndim=1] lnvert=None,
+                              # int64_t[::1] lnvert=None, because windows sucks
+                              int64_t[::1] lnvert=None,
                               int nstruct_tot=0,
                               int nstruct_lim=0,
                               double rmin=-1,
@@ -2095,8 +2229,8 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
     vessel polygon (toroidal or linear) with its associated structures.
     Return the normal vector at impact and the index of the impact segment
 
-    Params
-    ======
+    Parameters
+    ----------
     ray_orig : (3, nlos) double array
        LOS origin points coordinates
     ray_vdir : (3, nlos) double array
@@ -2107,24 +2241,35 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
     ves_norm : (2, num_vertex-1) double array
        Normal vectors going "inwards" of the edges of the Polygon defined
        by ves_poly
-    nstruct : int
+    nstruct_tot : int
        Total number of structures (counting each limited structure as one)
     ves_lims : array
        Contains the limits min and max of vessel
-    lstruct_poly : list
-       List of coordinates of the vertices of all structures on poloidal plane
-    lstruct_lims : list
+    lstruct_polyx : array
+       List of x coordinates of the vertices of all structures on poloidal plane
+       If no structures : None
+    lstruct_polyy : array
+       List of y coordinates of the vertices of all structures on poloidal plane
+       If no structures : None
+    lstruct_lims : array
        List of limits of all structures
+       If no structures : None
     lstruct_nlim : array of ints
        List of number of limits for all structures
-    lstruct_norm : list
-       List of coordinates of "inwards" normal vectors of the polygon of all
+       If no structures : None
+    lstruct_normx : array
+       List of x coordinates of "inwards" normal vectors of the polygon of all
        the structures
+       If no structures : None
+    lstruct_normy : array
+       List of y coordinates of "inwards" normal vectors of the polygon of all
+       the structures
+       If no structures : None
     rmin : double
        Minimal radius of vessel to take into consideration
     eps_<val> : double
        Small value, acceptance of error
-    vtype : string
+    ves_type : string
        Type of vessel ("Tor" or "Lin")
     forbid : bool
        Should we forbid values behind visible radius ? (see rmin)
@@ -2134,8 +2279,9 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
        The num_threads argument indicates how many threads the team should
        consist of. If not given, OpenMP will decide how many threads to use.
        Typically this is the number of cores available on the machine.
+
     Returns
-    ======
+    -------
     coeff_inter_in : (nlos) array
        scalars level of "in" intersection of the LOS (if k=0 at origin)
     coeff_inter_out : (nlos) array
@@ -2158,6 +2304,7 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
     cdef array coeff_inter_in  = clone(array('d'), nlos, True)
     cdef array coeff_inter_out = clone(array('d'), nlos, True)
     cdef array ind_inter_out = clone(array('i'), nlos * 3, True)
+    cdef double[::1] lstruct_lims_np
     # == Testing inputs ========================================================
     if test:
         error_message = "ray_orig and ray_vdir must have the same shape: "\
@@ -2224,26 +2371,31 @@ def LOS_Calc_PInOut_VesStruct(double[:, ::1] ray_orig,
                  and (nstruct_tot > 0) and (nstruct_lim > 0))
             assert (not bool1 or bool2), error_message
     # ==========================================================================
-    sz_ves_lims = np.size(ves_lims)
+    if ves_lims is not None:
+        sz_ves_lims = np.size(ves_lims)
+    else:
+        sz_ves_lims = 0
     min_poly_r = _bgt.comp_min(ves_poly[0, ...], npts_poly-1)
+
+    lstruct_lims_np = flatten_lstruct_lims(lstruct_lims)
     _rt.compute_inout_tot(nlos, npts_poly,
                           ray_orig, ray_vdir,
                           ves_poly, ves_norm,
                           lstruct_nlim, ves_lims,
                           lstruct_polyx, lstruct_polyy,
-                          lstruct_lims, lstruct_normx,
+                          lstruct_lims_np, lstruct_normx,
                           lstruct_normy, lnvert,
                           nstruct_tot, nstruct_lim,
                           sz_ves_lims, min_poly_r, rmin,
                           eps_uz, eps_a, eps_vz, eps_b,
-                          eps_plane, vt_lower,
+                          eps_plane, vt_lower=='tor',
                           forbid, num_threads,
                           coeff_inter_out, coeff_inter_in, vperp_out,
                           ind_inter_out)
     return np.asarray(coeff_inter_in), np.asarray(coeff_inter_out),\
            np.transpose(np.asarray(vperp_out).reshape(nlos,3)),\
            np.transpose(np.asarray(ind_inter_out,
-                                   dtype=int).reshape(nlos, 3))
+                                   dtype=np.int64).reshape(nlos, 3))
 
 
 # =============================================================================
@@ -2255,7 +2407,7 @@ def LOS_Calc_kMinkMax_VesStruct(double[:, ::1] ray_orig,
                                 list ves_poly,
                                 list ves_norm,
                                 int num_surf,
-                                long[::1] lnvert,
+                                int64_t[::1] lnvert,
                                 double[::1] ves_lims=None,
                                 double rmin=-1,
                                 double eps_uz=_SMALL, double eps_a=_VSMALL,
@@ -2325,7 +2477,7 @@ def LOS_Calc_kMinkMax_VesStruct(double[:, ::1] ray_orig,
     cdef array coeff_inter_in  = clone(array('d'), nlos * num_surf, True)
     cdef array coeff_inter_out = clone(array('d'), nlos * num_surf, True)
     cdef int *llimits = NULL
-    cdef long *lsz_lim = NULL
+    cdef int64_t *lsz_lim = NULL
     cdef bint are_limited
     cdef double[2] lbounds_ves
     cdef double[2] lim_ves
@@ -2360,8 +2512,8 @@ def LOS_Calc_kMinkMax_VesStruct(double[:, ::1] ray_orig,
             lbounds_ves[1] = 0
         else:
             are_limited = True
-            lbounds_ves[0] = Catan2(Csin(ves_lims[0]), Ccos(ves_lims[0]))
-            lbounds_ves[1] = Catan2(Csin(ves_lims[1]), Ccos(ves_lims[1]))
+            lbounds_ves[0] = c_atan2(c_sin(ves_lims[0]), c_cos(ves_lims[0]))
+            lbounds_ves[1] = c_atan2(c_sin(ves_lims[1]), c_cos(ves_lims[1]))
         # -- Toroidal case -----------------------------------------------------
         for ind_surf in range(num_surf):
             # rmin is necessary to avoid looking on the other side of the tok
@@ -2426,21 +2578,48 @@ def LOS_Calc_kMinkMax_VesStruct(double[:, ::1] ray_orig,
     return np.asarray(coeff_inter_in), np.asarray(coeff_inter_out)
 
 
+def flatten_lstruct_lims(list lstruct_lims) -> double[::1]:
+    """
+    utilitary function to flatten lstruct_lims
+    """
+    cdef list flat_list
+    cdef double[::1] lstruct_lims_np
+    if lstruct_lims is None or len(lstruct_lims) == 0:
+        lstruct_lims_np = np.array([C_NAN])
+    else:
+        flat_list = []
+        for ele in lstruct_lims:
+            if isinstance(ele, (list, np.ndarray)) and np.size(ele) > 1:
+                for elele in ele:
+                    if type(elele) is list:
+                        flat_list += elele
+                    else:
+                        flat_list += elele.flatten().tolist()
+            else:
+                flat_list += [C_NAN]
+        lstruct_lims_np = np.array(flat_list)
+
+    return lstruct_lims_np
+
+
+# =============================================================================
+# = Tools to know if one or multiple points are visible from other points
+# =============================================================================
 def LOS_areVis_PtsFromPts_VesStruct(np.ndarray[double, ndim=2,mode='c'] pts1,
                                     np.ndarray[double, ndim=2,mode='c'] pts2,
                                     double[:, ::1] ves_poly=None,
                                     double[:, ::1] ves_norm=None,
-                                    double[::1] k=None,
-                                    double[:, ::1] ray_orig=None,
-                                    double[:, ::1] ray_vdir=None,
+                                    double[:, ::1] dist=None,
                                     double[::1] ves_lims=None,
-                                    long[::1] lstruct_nlim=None,
+                                    # int64_t[::1] lstruct_nlim=None,
+                                    int64_t[::1] lstruct_nlim=None,
                                     double[::1] lstruct_polyx=None,
                                     double[::1] lstruct_polyy=None,
                                     list lstruct_lims=None,
                                     double[::1] lstruct_normx=None,
                                     double[::1] lstruct_normy=None,
-                                    long[::1] lnvert=None,
+                                    # int64_t[::1] lnvert=None,
+                                    int64_t[::1] lnvert=None,
                                     int nstruct_tot=0,
                                     int nstruct_lim=0,
                                     double rmin=-1,
@@ -2452,19 +2631,32 @@ def LOS_areVis_PtsFromPts_VesStruct(np.ndarray[double, ndim=2,mode='c'] pts1,
                                     bint test=True,
                                     int num_threads=16):
     """
-    Return an array of booleans indicating whether each point in pts is
-    visible from the point P = [pt0, pt1, pt2] considering vignetting a given
+    Return an array of booleans indicating whether each point in pts1 can see
+    each point in pts2 considering vignetting a given
     configuration.
-        `k` optional argument : distance between points and P
-        ray_orig = np.tile(np.r_[pt0,pt1,pt2], (npts,1)).T
-        ray_vdir = (pts-ray_orig)/k
+        pts1 : (3, npts1) cartesian coordinates of viewing points
+        pts2 : (3, npts2) cartesian coordinates of points to check if viewable
+        dist : optional argument : distance between the points pts1, pts2
+        ves_* : vessel descriptors (poly, norm, limits)
+        lstruct_* : config's structure descriptors (poly, limits, norms,
+                    number of structures, ...)
+        eps_* : values of precision in each direction
+        forbid : boolean if true forbids checking "behind" the tokamak
+        test : boolean check if input is valid or not
+        num_threads : number of threads for parallelization
+    Output:
+        are_seen: (npts1, npts2) array of ints indicating if viewing points pts1
+                  can see the other points pts2.
+                  are_seen[i,j] = 1 if pts1[i] sees point pts2[j]
+                                  0 else
     """
     cdef str msg
     cdef int npts1=pts1.shape[1]
     cdef int npts2=pts2.shape[1]
     cdef bint bool1, bool2
-    cdef np.ndarray[double, ndim=2, mode='c'] ind  = np.empty((npts1, npts2),
-                                                              dtype=float)
+    cdef np.ndarray[int64_t, ndim=2, mode='c'] are_seen = np.empty((npts1, npts2),
+                                                                dtype=np.int64)
+    cdef double[::1] lstruct_lims_np
     # == Testing inputs ========================================================
     if test:
         msg = "ves_poly and ves_norm are not optional arguments"
@@ -2485,56 +2677,75 @@ def LOS_areVis_PtsFromPts_VesStruct(np.ndarray[double, ndim=2,mode='c'] pts1,
         msg = "ves_type must be a str in ['Tor','Lin']!"
         assert ves_type.lower() in ['tor', 'lin'], msg
 
+    lstruct_lims_np = flatten_lstruct_lims(lstruct_lims)
     _rt.are_visible_vec_vec(pts1, npts1,
                             pts2, npts2,
                             ves_poly, ves_norm,
-                            ind, k, ves_lims,
+                            are_seen, dist, ves_lims,
                             lstruct_nlim,
                             lstruct_polyx, lstruct_polyy,
-                            lstruct_lims,
+                            lstruct_lims_np,
                             lstruct_normx, lstruct_normy,
                             lnvert, nstruct_tot, nstruct_lim,
                             rmin, eps_uz, eps_a, eps_vz, eps_b,
-                            eps_plane, ves_type.lower(),
-                            forbid, test, num_threads)
-    return ind
+                            eps_plane, ves_type.lower()=='tor',
+                            forbid, num_threads)
+    return are_seen
 
 
-def LOS_isVis_PtFromPts_VesStruct(double pt0, double pt1, double pt2,
-                                  np.ndarray[double, ndim=2,mode='c'] pts,
-                                  double[:, ::1] ves_poly=None,
-                                  double[:, ::1] ves_norm=None,
-                                  double[::1] k=None,
-                                  double[::1] ves_lims=None,
-                                  long[::1] lstruct_nlim=None,
-                                  double[::1] lstruct_polyx=None,
-                                  double[::1] lstruct_polyy=None,
-                                  list lstruct_lims=None,
-                                  double[::1] lstruct_normx=None,
-                                  double[::1] lstruct_normy=None,
-                                  long[::1] lnvert=None,
-                                  int nstruct_tot=0,
-                                  int nstruct_lim=0,
-                                  double rmin=-1,
-                                  double eps_uz=_SMALL, double eps_a=_VSMALL,
-                                  double eps_vz=_VSMALL, double eps_b=_VSMALL,
-                                  double eps_plane=_VSMALL, str ves_type='Tor',
-                                  bint forbid=True,
-                                  bint test=True,
-                                  int num_threads=16):
+def LOS_isVis_PtFromPts_VesStruct(
+    double pt0, double pt1, double pt2,
+    np.ndarray[double, ndim=2,mode='c'] pts,
+    double[::1] dist=None,
+    double[:, ::1] ves_poly=None,
+    double[:, ::1] ves_norm=None,
+    double[::1] ves_lims=None,
+    # int64_t[::1] lstruct_nlim=None,
+    int64_t[::1] lstruct_nlim=None,
+    double[::1] lstruct_polyx=None,
+    double[::1] lstruct_polyy=None,
+    list lstruct_lims=None,
+    double[::1] lstruct_normx=None,
+    double[::1] lstruct_normy=None,
+    # int64_t[::1] lnvert=None,
+    int64_t[::1] lnvert=None,
+    int nstruct_tot=0,
+    int nstruct_lim=0,
+    double rmin=-1,
+    double eps_uz=_SMALL, double eps_a=_VSMALL,
+    double eps_vz=_VSMALL, double eps_b=_VSMALL,
+    double eps_plane=_VSMALL, str ves_type='Tor',
+    bint forbid=True,
+    bint test=True,
+    int num_threads=16,
+):
     """
     Return an array of booleans indicating whether each point in pts is
     visible from the point P = [pt0, pt1, pt2] considering vignetting a given
     configuration.
-        `k` optional argument : distance between points and P
-        ray_orig = np.tile(np.r_[pt0,pt1,pt2], (npts,1)).T
-        ray_vdir = (pts-ray_orig)/k
+        pt0 : x - coordinate of the viewing point P
+        pt1 : y - coordinate of the viewing point P
+        pt2 : z - coordinate of the viewing point P
+        pts : (3, npts) cartesian coordinates of points to check if viewable
+        dist : optional argument : distance between points and P
+        ves_* : vessel descriptors (poly, norm, limits)
+        lstruct_* : config's structure descriptors (poly, limits, norms,
+                    number of structures, ...)
+        eps_* : values of precision in each direction
+        forbid : boolean if true forbids checking "behind" the tokamak
+        test : boolean check if input is valid or not
+        num_threads : number of threads for parallelization
+    Output:
+        is_seen: (npts1) array of ints indicating if viewing point P
+                 can see the other points pts.
+                 is_seen[i] = 1 if P sees point pts[i]
+                              0 else
     """
     cdef str msg
-    cdef int npts=pts.shape[1]
+    cdef int npts = pts.shape[1]
     cdef bint bool1, bool2
-    cdef np.ndarray[double, ndim=1, mode='c'] ind = np.empty((npts),
-                                                             dtype=float)
+    cdef double[::1] lstruct_lims_np
+    cdef np.ndarray[int64_t, ndim=1, mode='c'] is_seen
     # == Testing inputs ========================================================
     if test:
         msg = "ves_poly and ves_norm are not optional arguments"
@@ -2555,46 +2766,75 @@ def LOS_isVis_PtFromPts_VesStruct(double pt0, double pt1, double pt2,
         msg = "ves_type must be a str in ['Tor','Lin']!"
         assert ves_type.lower() in ['tor', 'lin'], msg
     # ...
+    lstruct_lims_np = flatten_lstruct_lims(lstruct_lims)
+    is_seen = np.empty((npts), dtype=np.int64)
     _rt.is_visible_pt_vec(pt0, pt1, pt2,
                           pts, npts,
                           ves_poly, ves_norm,
-                          ind, k, ves_lims,
+                          &is_seen[0], dist, ves_lims,
                           lstruct_nlim,
                           lstruct_polyx, lstruct_polyy,
-                          lstruct_lims,
+                          lstruct_lims_np,
                           lstruct_normx, lstruct_normy,
                           lnvert, nstruct_tot, nstruct_lim,
                           rmin, eps_uz, eps_a, eps_vz, eps_b,
-                          eps_plane, ves_type.lower(),
-                          forbid, test, num_threads)
-    return ind
+                          eps_plane, ves_type.lower()=='tor',
+                          forbid, num_threads)
+    return is_seen
 
-# ==============================================================================
+
+# ==============================================================
 #
 #                                 VIGNETTING
 #
-# ==============================================================================
-def triangulate_by_earclipping(np.ndarray[double,ndim=2] poly):
+# ===============================================================
+
+
+def triangulate_by_earclipping_2d(
+    np.ndarray[double, ndim=2] poly,
+):
+    """
+    Triangulates a single 3d polygon by the earclipping method.
+    Converts 3d polygon into 2d counter-clockwise projection
+
+    Params
+    =====
+    poly : (3, nvert) double array
+        Contains 3D coordinates of open polygon in counter clockwise order
+    Returns
+    =======
+    ltri : (3*(nvert-2)) int array
+        Indices of triangles
+    """
     cdef int nvert = poly.shape[1]
-    cdef np.ndarray[long,ndim=1] ltri = np.empty((nvert-2)*3, dtype=int)
+    cdef np.ndarray[int64_t, ndim=1] ltri = np.empty((nvert-2)*3, dtype=np.int64)
     cdef double* diff = NULL
     cdef bint* lref = NULL
-    # Initialization ...........................................................
-    diff = <double*>malloc(3*nvert*sizeof(double))
+
+    # Initialization ..........................................
+    diff = <double*>malloc(2*nvert*sizeof(double))
     lref = <bint*>malloc(nvert*sizeof(bint))
-    _vt.compute_diff3d(&poly[0,0], nvert, diff)
-    _vt.are_points_reflex(nvert, diff, lref)
-    # Calling core function.....................................................
-    _vt.earclipping_poly(&poly[0,0], &ltri[0], diff, lref, nvert)
+
+    _vt.compute_diff2d(&poly[0, 0], nvert, &diff[0])
+    _vt.are_points_reflex_2d(nvert, &diff[0], &lref[0])
+
+    # Calling core function......................................
+    _vt.earclipping_poly_2d(&poly[0, 0], &ltri[0], &diff[0], &lref[0], nvert)
+
+    # free memory................
     free(diff)
     free(lref)
-    return ltri
+    return ltri.reshape((nvert-2, 3))
 
-def vignetting(double[:, ::1] ray_orig,
-               double[:, ::1] ray_vdir,
-               list vignett_poly,
-               long[::1] lnvert,
-               int num_threads=16):
+
+def vignetting(
+    double[:, ::1] ray_orig,
+    double[:, ::1] ray_vdir,
+    list vignett_poly,
+    # int64_t[::1] lnvert,
+    int64_t[::1] lnvert,
+    int num_threads=16,
+):
     """
     ray_orig : (3, nlos) double array
        LOS origin points coordinates
@@ -2603,7 +2843,7 @@ def vignetting(double[:, ::1] ray_orig,
     vignett_poly : (num_vign, 3, num_vertex) double list of arrays
        Coordinates of the vertices of the Polygon defining the 3D vignett.
        POLY CLOSED
-    lnvert : (num_vign) long array
+    lnvert : (num_vign) int64_t array
        Number of vertices for each vignett (without counting the rebound)
     Returns
     ======
@@ -2613,7 +2853,7 @@ def vignetting(double[:, ::1] ray_orig,
     cdef int ii
     cdef int nvign, nlos
     cdef np.ndarray[np.uint8_t,ndim=1,cast=True] goes_through
-    cdef long** ltri = NULL
+    cdef int64_t** ltri = NULL
     cdef double* lbounds = NULL
     cdef double** data = NULL
     cdef bint* bool_res = NULL
@@ -2631,7 +2871,7 @@ def vignetting(double[:, ::1] ray_orig,
     lbounds = <double*>malloc(sizeof(double) * 6 * nvign)
     _rt.compute_3d_bboxes(data, &lnvert[0], nvign, &lbounds[0],
                           num_threads=num_threads)
-    ltri = <long**>malloc(sizeof(long*)*nvign)
+    ltri = <int64_t**>malloc(sizeof(int64_t*)*nvign)
     _vt.triangulate_polys(data, &lnvert[0], nvign, ltri,
                           num_threads)
     # -- We call core function -------------------------------------------------
@@ -2698,14 +2938,14 @@ def LOS_get_sample(int nlos, dL, double[:,::1] los_lims, str dmethod='abs',
     cdef double[::1] dl_view
     cdef np.ndarray[double,ndim=1] dLr
     cdef np.ndarray[double,ndim=1] coeff_arr
-    cdef np.ndarray[long,ndim=1] los_ind
-    cdef long* tmp_arr
+    cdef np.ndarray[int64_t,ndim=1] los_ind
+    cdef int64_t* tmp_arr
     cdef double* los_coeffs = NULL
     cdef double** coeff_ptr = NULL
-    cdef long* los_ind_ptr = NULL
+    cdef int64_t* los_ind_ptr = NULL
     # .. ray_orig shape needed for testing and in algo .........................
     dLr = np.zeros((nlos,), dtype=float)
-    los_ind = np.zeros((nlos,), dtype=int)
+    los_ind = np.zeros((nlos,), dtype=np.int64)
     dl_is_list = hasattr(dL, '__iter__')
     # .. verifying arguments ...................................................
     if Test:
@@ -2725,7 +2965,7 @@ def LOS_get_sample(int nlos, dL, double[:,::1] los_lims, str dmethod='abs',
         assert imode in ['sum','simps','romb','linspace'], error_message
     # Init
     coeff_ptr = <double**> malloc(sizeof(double*))
-    los_ind_ptr = <long*> malloc(nlos*sizeof(long))
+    los_ind_ptr = <int64_t*> malloc(nlos*sizeof(int64_t))
     coeff_ptr[0] = NULL
     # Getting number of modes:
     n_dmode = _st.get_nb_dmode(dmode)
@@ -2756,7 +2996,7 @@ def LOS_get_sample(int nlos, dL, double[:,::1] los_lims, str dmethod='abs',
                                         num_threads)
         sz_coeff = los_ind_ptr[nlos-1]
     coeffs  = np.copy(np.asarray(<double[:sz_coeff]>coeff_ptr[0]))
-    indices = np.copy(np.asarray(<long[:nlos]>los_ind_ptr).astype(int))
+    indices = np.copy(np.asarray(<int64_t[:nlos]>los_ind_ptr).astype(np.int64))
     # -- freeing -----------------------------------------------------------
     if not los_ind_ptr == NULL:
         free(los_ind_ptr)
@@ -2771,74 +3011,6 @@ def LOS_get_sample(int nlos, dL, double[:,::1] los_lims, str dmethod='abs',
 ######################################################################
 #               Signal calculation
 ######################################################################
-cdef get_insp(ff):
-    out = insp(ff)
-    if sys.version[0]=='3':
-        pars = out.parameters.values()
-        na = np.sum([(pp.kind==pp.POSITIONAL_OR_KEYWORD
-                      and pp.default is pp.empty) for pp in pars])
-        kw = [pp.name for pp in pars if (pp.kind==pp.POSITIONAL_OR_KEYWORD
-                                         and pp.default is not pp.empty)]
-    else:
-        nat, nak = len(out.args), len(out.defaults)
-        na = nat-nak
-        kw = [out.args[ii] for ii in range(nat-1,na-1,-1)][::-1]
-    return na, kw
-
-
-
-def check_ff(ff, t=None, Ani=None, bool Vuniq=False):
-    cdef bool ani
-    cdef int nt = -1
-    # ...
-    stre = "Input emissivity function (ff)"
-    assert hasattr(ff,'__call__'), stre+" must be a callable (function)!"
-    na, kw = get_insp(ff)
-    assert na==1, stre+" must take only one positional argument: ff(Pts)!"
-    assert 't' in kw, stre+" must have kwarg 't=None' for time vector!"
-    C = type(t) in [int,float,np.int64,np.float64] or hasattr(t,'__iter__')
-    assert t is None or C, "Arg t must be None, a scalar or an iterable!"
-    Pts = np.array([[1,2],[3,4],[5,6]])
-    NP = Pts.shape[1]
-    try:
-        out = ff(Pts, t=t)
-    except Exception:
-        Str = stre+" must take one positional arg: a (3,N) np.ndarray"
-        assert False, Str
-    if hasattr(t,'__iter__'):
-        nt = len(t)
-        Str = ("ff(Pts,t=t), where Pts is a (3,N) np.array and "
-               +"t a len()=nt iterable, must return a (nt,N) np.ndarray!")
-        assert type(out) is np.ndarray and out.shape==(nt,NP), Str
-    else:
-        Str = ("When fed a (3,N) np.array only, or if t is a scalar,"
-               +" ff must return a (N,) np.ndarray!")
-        assert type(out) is np.ndarray and out.shape==(NP,), Str
-
-    ani = ('Vect' in kw) if Ani is None else Ani
-    if ani:
-        Str = "If Ani=True, ff must take a keyword argument 'Vect=None'!"
-        assert 'Vect' in kw, Str
-        Vect = np.array([1,2,3]) if Vuniq else np.ones(Pts.shape)
-        try:
-            out = ff(Pts, Vect=Vect, t=t)
-        except Exception:
-            Str = "If Ani=True, ff must handle multiple points Pts (3,N) with "
-            if Vuniq:
-                Str += "a unique common vector (Vect as a len()=3 iterable)"
-            else:
-                Str += "multiple vectors (Vect as a (3,N) np.ndarray)"
-            assert False, Str
-        if hasattr(t,'__iter__'):
-            Str = ("If Ani=True, ff must return a (nt,N) np.ndarray when "
-                   +"Pts is (3,N), Vect is provided and t is (nt,)")
-            assert type(out) is np.ndarray and out.shape==(nt,NP), Str
-        else:
-            Str = ("If Ani=True, ff must return a (nt,N) np.ndarray when "
-                   +"Pts is (3,N), Vect is provided and t is (nt,)")
-            assert type(out) is np.ndarray and out.shape==(NP,), Str
-    return ani
-
 
 def integrate1d(y, double dx, t=None, str method='sum'):
     """ Generic integration method ['sum','simps','romb']
@@ -2863,7 +3035,7 @@ def integrate1d(y, double dx, t=None, str method='sum'):
     if method=='sum':
         s = np.sum(y, axis=axm)*dx
     elif method=='simps':
-        s = scpintg.simps(y, x=None, dx=dx, axis=axm)
+        s = scpintg.simpson(y, x=None, dx=dx, axis=axm)
     elif method=='romb':
         s = scpintg.romb(y, dx=dx, axis=axm, show=False)
     else:
@@ -2885,7 +3057,7 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                 t: ndarray(m) - times where to compute the function
            returns: data : ndarray(nt,nraf) if nt = 1, the array must be 2D
                            values of func at pts, at given time
-           func is the function to be integrated along the LOS
+           func is the function to be integrated aint64_t the LOS
     ray_orig: ndarray (3, nlos) LOS origins
     ray_vdir: ndarray (3, nlos) LOS directional vector
     res: double or list of doubles
@@ -2920,18 +3092,17 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     cdef int sz1_us, sz2_us
     cdef int sz1_dls, sz2_dls
     cdef int n_imode, n_dmode
+    cdef int nlos
+    cdef int nt=0, ii, jj
     cdef bint res_is_list
     cdef bint C0, C1
     cdef list ltime
     cdef double loc_r
-    cdef unsigned int nlos
-    cdef unsigned int nt=0, ii, jj
-    cdef long[1] nb_rows
-    cdef long[::1] indbis
+    cdef int64_t[1] nb_rows
+    cdef int64_t[::1] indbis
     cdef double[1] loc_eff_res
     cdef double[::1] reseff_mv
     cdef double[::1] res_mv
-    cdef double[::1,:] sig_mv
     cdef double[:,::1] val_mv
     cdef double[:,::1] pts_mv
     cdef double[:,::1] usbis_mv
@@ -2942,11 +3113,11 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     cdef np.ndarray[double,ndim=1] reseff
     cdef np.ndarray[double,ndim=1] k
     cdef np.ndarray[double,ndim=1] res_arr
-    cdef np.ndarray[long,ndim=1] ind
-    cdef long* ind_arr = NULL
+    cdef np.ndarray[int64_t,ndim=1] ind
+    cdef int64_t* ind_arr = NULL
     cdef double* reseff_arr = NULL
     cdef double** coeff_ptr = NULL
-    # .. ray_orig shape needed for testing and in algo ...............................
+    # .. ray_orig shape needed for testing and in algo .........................
     sz1_ds = ray_orig.shape[0]
     nlos = ray_orig.shape[1]
     res_is_list = hasattr(res, '__iter__')
@@ -2959,7 +3130,8 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
         assert sz1_ds == 3, "Dim 0 of arg ray_orig should be 3"
         assert sz1_us == 3, "Dim 0 of arg ray_vdir should be 3"
         assert sz1_dls == 2, "Dim 0 of arg lims should be 2"
-        error_message = "Args ray_orig, ray_vdir, lims should have same dimension 1"
+        error_message = ("Args ray_orig, ray_vdir, and lims "
+                         + "should have same dimension 1")
         assert nlos == sz2_us == sz2_dls, error_message
         C0 = not res_is_list and res > 0.
         C1 = res_is_list and len(res)==nlos and np.all(res>0.)
@@ -2997,8 +3169,7 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     n_dmode = _st.get_nb_dmode(dmode)
     n_imode = _st.get_nb_imode(imode)
     # Initialization result
-    sig = np.empty((nt,nlos),dtype=float,order='F')
-    sig_mv = sig
+    sig = np.empty((nt, nlos), dtype=float, order='F')
     # If the resolution is the same for every LOS, we create a tab
     if res_is_list :
         res_arr = np.asarray(res)
@@ -3008,7 +3179,8 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     # --------------------------------------------------------------------------
     # Minimize function calls: sample (vect), call (once) and integrate
     if minim == 'calls':
-        if not method=='sum':
+        if n_imode != 0:
+            # Integration mode is Simpson or Romberg
             # Discretize all LOS
             k, reseff, ind = LOS_get_sample(nlos, res_arr, lims,
                                             dmethod=dmode, method=imode,
@@ -3016,7 +3188,7 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
             nbrep = np.r_[ind[0], np.diff(ind), k.size - ind[nlos-2]]
             # get pts and values
             usbis = np.repeat(ray_vdir, nbrep, axis=1)
-            pts = np.repeat(ray_orig, nbrep, axis=1) + k[None,:]*usbis
+            pts = np.repeat(ray_orig, nbrep, axis=1) + k[None, :]*usbis
             # memory view:
             reseff_mv = reseff
             indbis = np.concatenate(([0],ind,[k.size]))
@@ -3024,11 +3196,11 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
             coeff_ptr = <double**>malloc(sizeof(double*))
             coeff_ptr[0] = NULL
             reseff_arr = <double*>malloc(nlos*sizeof(double))
-            ind_arr = <long*>malloc(nlos*sizeof(long))
-            # we sample lines of sight
+            ind_arr = <int64_t*>malloc(nlos*sizeof(int64_t))
+            # .. we sample lines of sight ......................................
             _st.los_get_sample_core_var_res(nlos,
-                                            &lims[0,0],
-                                            &lims[1,0],
+                                            &lims[0, 0],
+                                            &lims[1, 0],
                                             n_dmode, n_imode,
                                             &res_arr[0],
                                             &coeff_ptr[0],
@@ -3051,39 +3223,35 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                                    coeff_ptr[0],
                                    ind_arr,
                                    num_threads)
+            # ..................................................................
         if ani:
             val_2d = func(pts, t=t, vect=-usbis, **fkwdargs)
         else:
             val_2d = func(pts, t=t, **fkwdargs)
+
         # Integrate
-        if method=='sum':
-            # # .. original version .....................................
-            # indbis = np.concatenate(([0],ind,[k.size]))
-            # for ii in range(1,nlos):
-            #     sig[:,ii] = np.sum(val_2d[:,indbis[ii]:indbis[ii+1]],
-            #                        axis=-1)*reseff_mv[ii]
-            # # ..........................................................
-            # Calling integration function
-            _st.integrate_sum_nlos(nlos, nt,
-                                   val_2d,
-                                   sig_mv,
-                                   ind_arr,
-                                   reseff_arr,
-                                   num_threads)
+        if n_imode == 0:  # "sum" integration mode
+            # .. integrating function ..........................................
+            reseffs = np.copy(np.asarray(<double[:nlos]>reseff_arr))
+            indices = np.copy(np.asarray(<int64_t[:nlos-1]>ind_arr).astype(np.int64))
+            sig = np.asfortranarray(np.add.reduceat(val_2d,
+                                                    np.r_[0, indices],
+                                                    axis=-1)
+                                    * reseffs[None, :])
             # Cleaning up...
             free(coeff_ptr[0])
             free(coeff_ptr)
             free(reseff_arr)
             free(ind_arr)
-        elif method=='simps':
+        elif n_imode == 1:  # "simpson" integration mode
             for ii in range(nlos):
                 jj = indbis[ii]
                 jjp1 = indbis[ii+1]
                 val_mv = val_2d[:,jj:jjp1]
                 loc_r = reseff_mv[ii]
-                sig[:,ii] = scpintg.simps(val_mv,
+                sig[:,ii] = scpintg.simpson(val_mv,
                                              x=None, dx=loc_r, axis=-1)
-        else:
+        else:  # Romberg integration mode
             for ii in range(nlos):
                 sig[:,ii] = scpintg.romb(val_2d[:,indbis[ii]:indbis[ii+1]],
                                          dx=reseff_mv[ii], axis=1, show=False)
@@ -3093,22 +3261,25 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     elif minim == 'memory':
         # loop over LOS and parallelize
         if ani:
-            if n_imode == 0:
+            if n_imode == 0:  # sum integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
-                                                                n_dmode, n_imode,
+                                                                n_dmode,
+                                                                n_imode,
                                                                 &loc_eff_res[0],
                                                                 &nb_rows[0],
-                                                                ray_orig[:,ii:ii+1],
-                                                                ray_vdir[:,ii:ii+1])
+                                                                ray_orig[:, ii:ii+1],
+                                                                ray_vdir[:, ii:ii+1])
                     # loop over time for calling and integrating
                     for jj in range(nt):
                         val = func(pts, t=ltime[jj], vect=-usbis, **fkwdargs)
                         sig[jj, ii] = np.sum(val)*loc_eff_res[0]
-            elif n_imode == 1:
+            elif n_imode == 1:  # simpson integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
                                                                 n_dmode, n_imode,
                                                                 &loc_eff_res[0],
@@ -3118,11 +3289,12 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                     # loop over time for calling and integrating
                     for jj in range(nt):
                         val = func(pts, t=ltime[jj], vect=-usbis, **fkwdargs)
-                        sig[jj, ii] = scpintg.simps(val, x=None,
+                        sig[jj, ii] = scpintg.simpson(val, x=None,
                                                     dx=loc_eff_res[0])
-            elif n_imode == 2:
+            elif n_imode == 2:  # romberg integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
                                                                 n_dmode, n_imode,
                                                                 &loc_eff_res[0],
@@ -3135,10 +3307,11 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                         sig[jj, ii] = scpintg.romb(val, show=False,
                                                    dx=loc_eff_res[0])
         else:
-            # -- not anisotropic ------------------------------------------------------
-            if n_imode == 0:
+            # -- not anisotropic -----------------------------------------------
+            if n_imode == 0:  # "sum" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0, ii],
+                                                     lims[1, ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
@@ -3149,9 +3322,10 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                     for jj in range(nt):
                         val = func(pts, t=ltime[jj], **fkwdargs)
                         sig[jj, ii] = np.sum(val)*loc_eff_res[0]
-            elif n_imode == 1:
+            elif n_imode == 1:  # "simpson" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0,ii],
+                                                     lims[1,ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
@@ -3161,11 +3335,12 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
                     # loop over time for calling and integrating
                     for jj in range(nt):
                         val = func(pts, t=ltime[jj], **fkwdargs)
-                        sig[jj, ii] = scpintg.simps(val, x=None,
+                        sig[jj, ii] = scpintg.simpson(val, x=None,
                                                     dx=loc_eff_res[0])
-            elif n_imode == 2:
+            elif n_imode == 2:  # "romberg" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0, ii],
+                                                     lims[1, ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
@@ -3184,94 +3359,87 @@ def LOS_calc_signal(func, double[:,::1] ray_orig, double[:,::1] ray_vdir, res,
     else:
         # loop over LOS
         if ani:
-            if n_imode == 0:
-                print("about to use new method")
+            if n_imode == 0:  # sum integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
-                                                                n_dmode, n_imode,
+                                                                n_dmode,
+                                                                n_imode,
                                                                 &loc_eff_res[0],
                                                                 &nb_rows[0],
-                                                                ray_orig[:,ii:ii+1],
-                                                                ray_vdir[:,ii:ii+1])
+                                                                ray_orig[:, ii:ii+1],
+                                                                ray_vdir[:, ii:ii+1])
                     val_2d = func(pts, t=t, vect=-usbis, **fkwdargs)
-                    # this is almost always the quickest solution... but can
-                    # probably be better. We'll investigate some time
-                    # how to make it faster, and for the time being we leave
-                    # the numpy alternative commented
-                    _st.integrate_c_sum_mat(val_2d, &sig_mv[0,ii], nt,
-                                            nb_rows[0],
-                                            loc_eff_res[0], num_threads)
-                    # sig_mv[:, ii] = np.sum(val, axis=-1)*loc_eff_res[0]
-            elif n_imode == 1:
+                    sig[:, ii] = np.sum(val_2d, axis=-1)*loc_eff_res[0]
+            elif n_imode == 1:  # simpson integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
                                                                 n_dmode, n_imode,
                                                                 &loc_eff_res[0],
                                                                 &nb_rows[0],
-                                                                ray_orig[:,ii:ii+1],
-                                                                ray_vdir[:,ii:ii+1])
+                                                                ray_orig[:, ii:ii+1],
+                                                                ray_vdir[:, ii:ii+1])
                     val = func(pts, t=t, vect=-usbis, **fkwdargs)
                     # integration
-                    sig[:, ii] = scpintg.simps(val, x=None, axis=-1,
+                    sig[:, ii] = scpintg.simpson(val, x=None, axis=-1,
                                                dx=loc_eff_res[0])
-            elif n_imode == 2:
+            elif n_imode == 2:  # romberg integration mode
                 for ii in range(nlos):
-                    pts, usbis = _st.call_get_sample_single_ani(lims[0,0], lims[1,0],
+                    pts, usbis = _st.call_get_sample_single_ani(lims[0, ii],
+                                                                lims[1, ii],
                                                                 res_mv[ii],
-                                                                n_dmode, n_imode,
+                                                                n_dmode,
+                                                                n_imode,
                                                                 &loc_eff_res[0],
                                                                 &nb_rows[0],
-                                                                ray_orig[:,ii:ii+1],
-                                                                ray_vdir[:,ii:ii+1])
+                                                                ray_orig[:, ii:ii+1],
+                                                                ray_vdir[:, ii:ii+1])
                     val = func(pts, t=t, vect=-usbis, **fkwdargs)
                     sig[:, ii] = scpintg.romb(val, show=False, axis=1,
                                                dx=loc_eff_res[0])
         else:
-            # -- not anisotropic ------------------------------------------------------
-            if n_imode == 0:
+            # -- not anisotropic -----------------------------------------------
+            if n_imode == 0:  # "sum" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0, ii],
+                                                     lims[1, ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
                                                      &nb_rows[0],
-                                                     ray_orig[:,ii:ii+1],
-                                                     ray_vdir[:,ii:ii+1])
+                                                     ray_orig[:, ii:ii+1],
+                                                     ray_vdir[:, ii:ii+1])
                     val_2d = func(pts, t=t, **fkwdargs)
-                    # this is almost always the quickest solution... but can
-                    # probably be better. We'll investigate some time
-                    # how to make it faster, and for the time being we leave
-                    # the numpy alternative commented
-                    _st.integrate_c_sum_mat(val_2d, &sig_mv[0,ii],
-                                            nt, nb_rows[0],
-                                            loc_eff_res[0], num_threads)
-                    # sig[:, ii] = np.sum(val,axis=-1)*loc_eff_res[0]
-            elif n_imode == 1:
+                    sig[:, ii] = np.sum(val_2d, axis=-1)*loc_eff_res[0]
+            elif n_imode == 1:  # "simpson" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0, ii],
+                                                     lims[1, ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
                                                      &nb_rows[0],
-                                                     ray_orig[:,ii:ii+1],
-                                                     ray_vdir[:,ii:ii+1])
+                                                     ray_orig[:, ii:ii+1],
+                                                     ray_vdir[:, ii:ii+1])
                     val = func(pts, t=t, **fkwdargs)
-                    sig[:, ii] = scpintg.simps(val, x=None, axis=-1,
+                    sig[:, ii] = scpintg.simpson(val, x=None, axis=-1,
                                                 dx=loc_eff_res[0])
-            elif n_imode == 2:
+            elif n_imode == 2:  # "romberg" integration mode
                 for ii in range(nlos):
-                    pts = _st.call_get_sample_single(lims[0,0], lims[1,0],
+                    pts = _st.call_get_sample_single(lims[0, ii],
+                                                     lims[1, ii],
                                                      res_mv[ii],
                                                      n_dmode, n_imode,
                                                      &loc_eff_res[0],
                                                      &nb_rows[0],
-                                                     ray_orig[:,ii:ii+1],
-                                                     ray_vdir[:,ii:ii+1])
+                                                     ray_orig[:, ii:ii+1],
+                                                     ray_vdir[:, ii:ii+1])
                     val = func(pts, t=t, **fkwdargs)
                     sig[:, ii] = scpintg.romb(val, show=False, axis=1,
-                                               dx=loc_eff_res[0])
+                                              dx=loc_eff_res[0])
     return sig
 
 
@@ -3312,17 +3480,17 @@ def LOS_sino_findRootkPMin_Tor(double uParN, double uN, double Sca, double RZ0,
     cdef list Pk, Pk2D, rk
     cdef double kk, kPMin
     if Mode=='LOS':                     # Take solution on physical LOS
-        if any([kk>=0 and kk<=kOut for kk in KK]):
-            KK = [kk for kk in KK if kk>=0 and kk<=kOut]
+        if any([0 <= kk <= kOut for kk in KK]):
+            KK = [kk for kk in KK if 0 <= kk <= kOut]
             Pk = [(D0+kk*u0,D1+kk*u1,D2+kk*u2) for kk in KK]
-            Pk2D = [(Csqrt(pp[0]**2+pp[1]**2), pp[2]) for pp in Pk]
+            Pk2D = [(c_sqrt(pp[0]**2+pp[1]**2), pp[2]) for pp in Pk]
             rk = [(pp[0]-RZ0)**2+(pp[1]-RZ1)**2 for pp in Pk2D]
             kPMin = KK[rk.index(min(rk))]
         else:
-            kPMin = min([Cabs(kk) for kk in KK])  # Else, take the one closest to D
+            kPMin = min([c_abs(kk) for kk in KK])  # Else, take the one closest to D
     else:
         Pk = [(D0+kk*u0,D1+kk*u1,D2+kk*u2) for kk in KK]
-        Pk2D = [(Csqrt(pp[0]**2+pp[1]**2), pp[2]) for pp in Pk]
+        Pk2D = [(c_sqrt(pp[0]**2+pp[1]**2), pp[2]) for pp in Pk]
         rk = [(pp[0]-RZ0)**2+(pp[1]-RZ1)**2 for pp in Pk2D]
         kPMin = KK[rk.index(min(rk))]
     return kPMin # + distance au cercle
@@ -3331,9 +3499,9 @@ def LOS_sino_findRootkPMin_Tor(double uParN, double uN, double Sca, double RZ0,
 
 cdef LOS_sino_Tor(double D0, double D1, double D2, double u0, double u1,
                   double u2, double RZ0, double RZ1, str Mode='LOS', double
-                  kOut=Cinf):
+                  kOut=C_INF):
 
-    cdef double    uN = Csqrt(u0**2+u1**2+u2**2), uParN = Csqrt(u0**2+u1**2), DParN = Csqrt(D0**2+D1**2)
+    cdef double    uN = c_sqrt(u0**2+u1**2+u2**2), uParN = c_sqrt(u0**2+u1**2), DParN = c_sqrt(D0**2+D1**2)
     cdef double    Sca = u0*D0+u1*D1+u2*D2, ScaP = u0*D0+u1*D1
     cdef double    kPMin
     if uParN == 0.:
@@ -3341,81 +3509,82 @@ cdef LOS_sino_Tor(double D0, double D1, double D2, double u0, double u1,
     else:
         kPMin = LOS_sino_findRootkPMin_Tor(uParN, uN, Sca, RZ0, RZ1, ScaP, DParN, kOut, D0, D1, D2, u0, u1, u2, Mode=Mode)
     cdef double    PMin0 = D0+kPMin*u0, PMin1 = D1+kPMin*u1, PMin2 = D2+kPMin*u2
-    cdef double    PMin2norm = Csqrt(PMin0**2+PMin1**2)
+    cdef double    PMin2norm = c_sqrt(PMin0**2+PMin1**2)
     cdef double    PMin2D0 = PMin2norm, PMin2D1 = PMin2
-    cdef double    RMin = Csqrt((PMin2D0-RZ0)**2+(PMin2D1-RZ1)**2)
+    cdef double    RMin = c_sqrt((PMin2D0-RZ0)**2+(PMin2D1-RZ1)**2)
     cdef double    eTheta0 = -PMin1/PMin2norm, eTheta1 = PMin0/PMin2norm, eTheta2 = 0.
     cdef double    vP0 = PMin2D0-RZ0, vP1 = PMin2D1-RZ1
-    cdef double    Theta = Catan2(vP1,vP0)
+    cdef double    Theta = c_atan2(vP1,vP0)
     cdef double    ImpTheta = Theta if Theta>=0 else Theta + np.pi
-    cdef double    er2D0 = Ccos(ImpTheta), er2D1 = Csin(ImpTheta)
+    cdef double    er2D0 = c_cos(ImpTheta), er2D1 = c_sin(ImpTheta)
     cdef double    p = vP0*er2D0 + vP1*er2D1
     cdef double    uN0 = u0/uN, uN1 = u1/uN, uN2 = u2/uN
-    cdef double    phi = Casin(-uN0*eTheta0 -uN1*eTheta1 -uN2*eTheta2)
+    cdef double    phi = c_asin(-uN0*eTheta0 -uN1*eTheta1 -uN2*eTheta2)
     return (PMin0,PMin1,PMin2), kPMin, RMin, Theta, p, ImpTheta, phi
 
 
+## NOT USED ???
+# cdef inline void NEW_LOS_sino_Tor(double orig0, double orig1, double orig2,
+                                  # double dirv0, double dirv1, double dirv2,
+                                  # double circ_radius, double circ_normz,
+                                  # double[9] results,
+                                  # bint is_LOS_Mode=False,
+                                  # double kOut=C_INF) nogil:
+    # cdef double[3] dirv, orig
+    # cdef double[2] res
+    # cdef double normu, normu_sqr
+    # cdef double kPMin
 
-cdef inline void NEW_LOS_sino_Tor(double orig0, double orig1, double orig2,
-                                  double dirv0, double dirv1, double dirv2,
-                                  double circ_radius, double circ_normz,
-                                  double[9] results,
-                                  bint is_LOS_Mode=False,
-                                  double kOut=Cinf) nogil:
-    cdef double[3] dirv, orig
-    cdef double[2] res
-    cdef double normu, normu_sqr
-    cdef double kPMin
+    # normu_sqr = dirv0 * dirv0 + dirv1 * dirv1 + dirv2 * dirv2
+    # normu = c_sqrt(normu_sqr)
+    # dirv[0] = dirv0
+    # dirv[2] = dirv2
+    # dirv[1] = dirv1
+    # orig[0] = orig0
+    # orig[1] = orig1
+    # orig[2] = orig2
 
-    normu_sqr = dirv0 * dirv0 + dirv1 * dirv1 + dirv2 * dirv2
-    normu = Csqrt(normu_sqr)
-    dirv[0] = dirv0
-    dirv[2] = dirv2
-    dirv[1] = dirv1
-    orig[0] = orig0
-    orig[1] = orig1
-    orig[2] = orig2
+    # if dirv0 == 0. and dirv1 == 0.:
+        # kPMin = (circ_normz-orig2)/dirv2
+    # else:
+        # _dt.dist_los_circle_core(dirv, orig,
+                                # circ_radius, circ_normz,
+                                # normu_sqr, res)
+        # kPMin = res[0]
+        # if is_LOS_Mode and kPMin > kOut:
+            # kPMin = kOut
 
-    if dirv0 == 0. and dirv1 == 0.:
-        kPMin = (circ_normz-orig2)/dirv2
-    else:
-        _dt.dist_los_circle_core(dirv, orig,
-                                circ_radius, circ_normz,
-                                normu_sqr, res)
-        kPMin = res[0]
-        if is_LOS_Mode and kPMin > kOut:
-            kPMin = kOut
- 
-    # Computing the point's coordinates.........................................
-    cdef double PMin0 = orig0 + kPMin * dirv0
-    cdef double PMin1 = orig1 + kPMin * dirv1
-    cdef double PMin2 = orig2 + kPMin * dirv2
-    cdef double PMin2norm = Csqrt(PMin0**2+PMin1**2)
-    cdef double RMin = Csqrt((PMin2norm - circ_radius)**2
-                             + (PMin2   - circ_normz)**2)
-    cdef double vP0 = PMin2norm - circ_radius
-    cdef double vP1 = PMin2     - circ_normz
-    cdef double Theta = Catan2(vP1, vP0)
-    cdef double ImpTheta = Theta if Theta>=0 else Theta + Cpi
-    cdef double er2D0 = Ccos(ImpTheta)
-    cdef double er2D1 = Csin(ImpTheta)
-    cdef double p0 = vP0*er2D0 + vP1*er2D1
-    cdef double eTheta0 = -PMin1 / PMin2norm
-    cdef double eTheta1 =  PMin0 / PMin2norm
-    cdef double normu0 = dirv0/normu
-    cdef double normu1 = dirv1/normu
-    cdef double phi = Casin(-normu0 * eTheta0 - normu1 * eTheta1)
-    # Filling the results ......................................................
-    results[0] = PMin0
-    results[1] = PMin1
-    results[2] = PMin2
-    results[3] = kPMin
-    results[4] = RMin
-    results[5] = Theta
-    results[6] = p0
-    results[7] = ImpTheta
-    results[8] = phi
-    return
+    # # Computing the point's coordinates.........................................
+    # cdef double PMin0 = orig0 + kPMin * dirv0
+    # cdef double PMin1 = orig1 + kPMin * dirv1
+    # cdef double PMin2 = orig2 + kPMin * dirv2
+    # cdef double PMin2norm = c_sqrt(PMin0**2+PMin1**2)
+    # cdef double RMin = c_sqrt((PMin2norm - circ_radius)**2
+                             # + (PMin2   - circ_normz)**2)
+    # cdef double vP0 = PMin2norm - circ_radius
+    # cdef double vP1 = PMin2     - circ_normz
+    # cdef double Theta = c_atan2(vP1, vP0)
+    # cdef double ImpTheta = Theta if Theta>=0 else Theta + c_pi
+    # cdef double er2D0 = c_cos(ImpTheta)
+    # cdef double er2D1 = c_sin(ImpTheta)
+    # cdef double p0 = vP0*er2D0 + vP1*er2D1
+    # cdef double eTheta0 = -PMin1 / PMin2norm
+    # cdef double eTheta1 =  PMin0 / PMin2norm
+    # cdef double normu0 = dirv0/normu
+    # cdef double normu1 = dirv1/normu
+    # cdef double phi = c_asin(-normu0 * eTheta0 - normu1 * eTheta1)
+    # # Filling the results ......................................................
+    # results[0] = PMin0
+    # results[1] = PMin1
+    # results[2] = PMin2
+    # results[3] = kPMin
+    # results[4] = RMin
+    # results[5] = Theta
+    # results[6] = p0
+    # results[7] = ImpTheta
+    # results[8] = phi
+    # return
+
 
 cdef inline void NEW_los_sino_tor_vec(int nlos,
                                       double[:,::1] origins,
@@ -3458,7 +3627,7 @@ cdef inline void NEW_los_sino_tor_vec(int nlos,
             orig[1] = origins[1, ind_los]
             orig[2] = origins[2, ind_los]
             normu_sq = dirv[0] * dirv[0] + dirv[1] * dirv[1] + dirv[2] * dirv[2]
-            normu = Csqrt(normu_sq)
+            normu = c_sqrt(normu_sq)
             # Computing coeff of closest on line................................
             if dirv[0] == 0. and dirv[1] == 0.:
                 kPMin = (circ_normz-orig[2])/dirv[2]
@@ -3479,24 +3648,24 @@ cdef inline void NEW_los_sino_tor_vec(int nlos,
             los_closest_coords[1, ind_los] = PMin1
             los_closest_coords[2, ind_los] = PMin2
             # Computing RMin:
-            PMin2norm = Csqrt(PMin0**2+PMin1**2)
-            circle_closest_rmin[ind_los] = Csqrt((PMin2norm - circ_radius)**2
+            PMin2norm = c_sqrt(PMin0**2+PMin1**2)
+            circle_closest_rmin[ind_los] = c_sqrt((PMin2norm - circ_radius)**2
                                         + (PMin2   - circ_normz)**2)
             # Theta and ImpTheta:
             vP0 = PMin2norm - circ_radius
             vP1 = PMin2     - circ_normz
-            Theta = Catan2(vP1, vP0)
+            Theta = c_atan2(vP1, vP0)
             circle_closest_theta[ind_los] = Theta
             if Theta < 0:
-                Theta = Theta + Cpi
+                Theta = Theta + c_pi
             circle_closest_imptheta[ind_los] = Theta
-            circle_closest_p[ind_los] = vP0 * Ccos(Theta) + vP1 * Csin(Theta)
+            circle_closest_p[ind_los] = vP0 * c_cos(Theta) + vP1 * c_sin(Theta)
             # Phi:
             eTheta0 = - PMin1 / PMin2norm
             eTheta1 =   PMin0 / PMin2norm
             normu0 = dirv[0]/normu
             normu1 = dirv[1]/normu
-            circle_closest_phi[ind_los] = Casin(-normu0 * eTheta0 - normu1 * eTheta1)
+            circle_closest_phi[ind_los] = c_asin(-normu0 * eTheta0 - normu1 * eTheta1)
         free(dirv)
         free(orig)
         free(res)
@@ -3505,7 +3674,8 @@ cdef inline void NEW_los_sino_tor_vec(int nlos,
 
 
 cdef LOS_sino_Lin(double D0, double D1, double D2, double u0, double u1, double
-                  u2, double RZ0, double RZ1, str Mode='LOS', double kOut=Cinf):
+                  u2, double RZ0, double RZ1, str Mode='LOS',
+                  double kOut=C_INF):
     cdef double    kPMin
     if u0**2==1.:
         kPMin = 0.
@@ -3513,15 +3683,15 @@ cdef LOS_sino_Lin(double D0, double D1, double D2, double u0, double u1, double
         kPMin = ( (RZ0-D1)*u1+(RZ1-D2)*u2 ) / (1-u0**2)
     kPMin = kOut if Mode=='LOS' and kPMin > kOut else kPMin
     cdef double    PMin0 = D0+kPMin*u0, PMin1 = D1+kPMin*u1, PMin2 = D2+kPMin*u2
-    cdef double    RMin = Csqrt((PMin1-RZ0)**2+(PMin2-RZ1)**2)
+    cdef double    RMin = c_sqrt((PMin1-RZ0)**2+(PMin2-RZ1)**2)
     cdef double    vP0 = PMin1-RZ0, vP1 = PMin2-RZ1
-    cdef double    Theta = Catan2(vP1,vP0)
+    cdef double    Theta = c_atan2(vP1,vP0)
     cdef double    ImpTheta = Theta if Theta>=0 else Theta + np.pi
-    cdef double    er2D0 = Ccos(ImpTheta), er2D1 = Csin(ImpTheta)
+    cdef double    er2D0 = c_cos(ImpTheta), er2D1 = c_sin(ImpTheta)
     cdef double    p0 = vP0*er2D0 + vP1*er2D1
-    cdef double    uN = Csqrt(u0**2+u1**2+u2**2)
+    cdef double    uN = c_sqrt(u0**2+u1**2+u2**2)
     cdef double    uN0 = u0/uN, uN1 = u1/uN, uN2 = u2/uN
-    cdef double    phi = Catan2(uN0, Csqrt(uN1**2+uN2**2))
+    cdef double    phi = c_atan2(uN0, c_sqrt(uN1**2+uN2**2))
     return (PMin0,PMin1,PMin2), kPMin, RMin, Theta, p0, ImpTheta, phi
 
 
@@ -3581,11 +3751,20 @@ def LOS_sino(double[:,::1] D, double[:,::1] u, double[::1] RZ, double[::1] kOut,
 ######################################################
 ######################################################
 
-def Dust_calc_SolidAngle(pos, r, pts,
-                         approx=True, out_coefonly=False,
-                         VType='Tor', VPoly=None, VIn=None, VLim=None,
-                         LSPoly=None, LSLim=None, LSVIn=None, Forbid=True,
-                         Test=True):
+def Dust_calc_SolidAngle(
+    pos, r, pts,
+    approx=True,
+    out_coefonly=False,
+    VType='Tor',
+    VPoly=None,
+    VIn=None,
+    VLim=None,
+    LSPoly=None,
+    LSLim=None,
+    LSVIn=None,
+    Forbid=True,
+    Test=True,
+):
     """ Compute the solid angle of a moving particle of varying radius as seen
     from any number of pixed points
 
@@ -3628,21 +3807,24 @@ def Dust_calc_SolidAngle(pos, r, pts,
                 _bgt.compute_dist_pt_vec(pos[0,ii], pos[1,ii],
                                          pos[2,ii], nptsok,
                                          ptstemp, &k_view[0])
-                vis = LOS_isVis_PtFromPts_VesStruct(pos[0,ii], pos[1,ii],
-                                                    pos[2,ii], ptstemp,
-                                                    k=k_view,
-                                                    ves_poly=VPoly,
-                                                    ves_norm=VIn, ves_lims=VLim,
-                                                    lstruct_polyx=lspolyx,
-                                                    lstruct_polyy=lspolyy,
-                                                    lstruct_lims=LSLim,
-                                                    lstruct_normx=lsnormx,
-                                                    lstruct_normy=lsnormy,
-                                                    forbid=Forbid,
-                                                    ves_type=VType, test=Test)
+                vis = LOS_isVis_PtFromPts_VesStruct(
+                    pos[0,ii], pos[1,ii],
+                    pos[2,ii], ptstemp,
+                    k=k_view,
+                    ves_poly=VPoly,
+                    ves_norm=VIn, ves_lims=VLim,
+                    lstruct_polyx=lspolyx,
+                    lstruct_polyy=lspolyy,
+                    lstruct_lims=LSLim,
+                    lstruct_normx=lsnormx,
+                    lstruct_normy=lsnormy,
+                    forbid=Forbid,
+                    ves_type=VType,
+                    test=Test,
+                )
                 for jj in range(nptsok):
                     if vis[jj]:
-                        sang[ii,ind[jj]] = Cpi/k_view[jj]**2
+                        sang[ii,ind[jj]] = c_pi/k_view[jj]**2
         elif approx:
             for ii in range(nt):
                 _bgt.compute_dist_pt_vec(pos[0,ii], pos[1,ii],
@@ -3660,12 +3842,12 @@ def Dust_calc_SolidAngle(pos, r, pts,
                                                     lstruct_normy=lsnormy,
                                                     forbid=Forbid,
                                                     ves_type=VType, test=Test)
-                pir2 = Cpi*r[ii]**2
+                pir2 = c_pi*r[ii]**2
                 for jj in range(nptsok):
                     if vis[jj]:
                         sang[ii,ind[jj]] = pir2/k_view[jj]**2
         else:
-            pir2 = 2*Cpi
+            pir2 = _TWOPI
             for ii in range(nt):
                 _bgt.compute_dist_pt_vec(pos[0,ii], pos[1,ii],
                                          pos[2,ii], nptsok,
@@ -3685,7 +3867,7 @@ def Dust_calc_SolidAngle(pos, r, pts,
                                                     ves_type=VType, test=Test)
                 for jj in range(0,nptsok):
                     if vis[jj]:
-                        sang[ii,ind[jj]] = pir2*(1-Csqrt(1-r[ii]**2/k[jj]**2))
+                        sang[ii,ind[jj]] = pir2*(1-c_sqrt(1-r[ii]**2/k[jj]**2))
 
     else:
         if approx and out_coefonly:
@@ -3694,23 +3876,23 @@ def Dust_calc_SolidAngle(pos, r, pts,
                     dij2 = ((pos[0,ii]-pts[0,jj])**2
                             + (pos[1,ii]-pts[1,jj])**2
                             + (pos[2,ii]-pts[2,jj])**2)
-                    sang[ii,jj] = Cpi/dij2
+                    sang[ii,jj] = c_pi/dij2
         elif approx:
             for ii in range(nt):
-                pir2 = Cpi*r[ii]**2
+                pir2 = c_pi*r[ii]**2
                 for jj in range(npts):
                     dij2 = ((pos[0,ii]-pts[0,jj])**2
                             + (pos[0,ii]-pts[0,jj])**2
                             + (pos[0,ii]-pts[0,jj])**2)
                     sang[ii,jj] = pir2/dij2
         else:
-            pir2 = 2*Cpi
+            pir2 = _TWOPI
             for ii in range(nt):
                 for jj in range(npts):
                     dij2 = ((pos[0,ii]-pts[0,jj])**2
                             + (pos[0,ii]-pts[0,jj])**2
                             + (pos[0,ii]-pts[0,jj])**2)
-                    sang[ii,jj] = pir2*(1-Csqrt(1-r[ii]**2/dij2))
+                    sang[ii,jj] = pir2*(1-c_sqrt(1-r[ii]**2/dij2))
     return sang
 
 
@@ -3754,7 +3936,7 @@ def comp_dist_los_circle(np.ndarray[double,ndim=1,mode='c'] ray_vdir,
        to the circle
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `dist_los_circle_core`
+    Python, if you need it from cython, use `dist_los_circle_core`
     """
     cdef double[2] res
     _dt.dist_los_circle_core(<double*>ray_vdir.data,
@@ -3789,7 +3971,7 @@ def comp_dist_los_circle_vec(int nlos, int ncircles,
         with the distance between each LOS to each circle
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `dist_los_circle_core`
+    Python, if you need it from cython, use `dist_los_circle_core`
     """
     cdef array kmin_tab = clone(array('d'), nlos*ncircles, True)
     cdef array dist_tab = clone(array('d'), nlos*ncircles, True)
@@ -3823,7 +4005,7 @@ def is_close_los_circle(np.ndarray[double,ndim=1,mode='c'] ray_vdir,
     The result is True when distance < epsilon
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `is_los_close_circle_core`
+    Python, if you need it from cython, use `is_los_close_circle_core`
     """
     return _dt.is_close_los_circle_core(<double*>ray_vdir.data,
                                         <double*>ray_orig.data,
@@ -3842,7 +4024,7 @@ def is_close_los_circle_vec(int nlos, int ncircles, double epsilon,
     The result is True when distance < epsilon
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `is_los_close_circle_core`
+    Python, if you need it from cython, use `is_los_close_circle_core`
     """
     cdef array res = clone(array('i'), nlos, True)
 
@@ -3899,7 +4081,7 @@ def comp_dist_los_vpoly(double[:, ::1] ray_orig,
             `distance[i]` is the distance from P_i to the extruded polygon.
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `simple_dist_los_vpoly_core`
+    Python, if you need it from cython, use `simple_dist_los_vpoly_core`
     """
     cdef int npts_poly = ves_poly.shape[1]
     cdef int nlos = ray_orig.shape[1]
@@ -3921,28 +4103,37 @@ def comp_dist_los_vpoly(double[:, ::1] ray_orig,
                                     &list_vpoly_x,
                                     &list_vpoly_y,
                                     &new_npts_poly,
-                                    1, # mode = absolute
+                                    0, # mode = absolute
                                     _VSMALL)
+
     # == Defining parallel part ================================================
     with nogil, parallel(num_threads=num_threads):
+
         # We use local arrays for each thread so...
         loc_org   = <double *> malloc(sizeof(double) * 3)
         loc_dir   = <double *> malloc(sizeof(double) * 3)
         res_loc = <double *> malloc(2*sizeof(double))
+
         # == The parallelization over the LOS ==================================
         for ind_los in prange(nlos, schedule='dynamic'):
+
             loc_org[0] = ray_orig[0, ind_los]
             loc_org[1] = ray_orig[1, ind_los]
             loc_org[2] = ray_orig[2, ind_los]
             loc_dir[0] = ray_vdir[0, ind_los]
             loc_dir[1] = ray_vdir[1, ind_los]
             loc_dir[2] = ray_vdir[2, ind_los]
+
             # -- Computing values that depend on the LOS/ray -------------------
             upscaDp = loc_dir[0]*loc_org[0] + loc_dir[1]*loc_org[1]
             upar2   = loc_dir[0]*loc_dir[0] + loc_dir[1]*loc_dir[1]
             dpar2   = loc_org[0]*loc_org[0] + loc_org[1]*loc_org[1]
             invuz = 1./loc_dir[2]
+
+            # horizontality criterion
             crit2 = upar2*crit2_base
+
+            # compute
             _dt.simple_dist_los_vpoly_core(loc_org, loc_dir,
                                            list_vpoly_x,
                                            list_vpoly_y,
@@ -3954,11 +4145,14 @@ def comp_dist_los_vpoly(double[:, ::1] ray_orig,
                                            res_loc)
             kmin[ind_los] = res_loc[0]
             dist[ind_los] = res_loc[1]
+
         free(loc_org)
         free(loc_dir)
         free(res_loc)
+
     free(list_vpoly_x)
     free(list_vpoly_y)
+
     return kmin, dist
 
 def comp_dist_los_vpoly_vec(int nvpoly, int nlos,
@@ -4004,7 +4198,7 @@ def comp_dist_los_vpoly_vec(int nvpoly, int nlos,
             extruded poly.
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `comp_dist_los_vpoly_vec_core`
+    Python, if you need it from cython, use `comp_dist_los_vpoly_vec_core`
     """
     if not algo_type.lower() == "simple" or not ves_type.lower() == "tor":
         assert False, "The function is only implemented with the simple"\
@@ -4078,7 +4272,7 @@ def is_close_los_vpoly_vec(int nvpoly, int nlos,
             and j-th poly are closer than epsilon. (True if distance<epsilon)
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `is_close_los_vpoly_vec_core`
+    Python, if you need it from cython, use `is_close_los_vpoly_vec_core`
     """
     warn("This function supposes that the polys are nested from inner to outer",
          Warning)
@@ -4144,7 +4338,7 @@ def which_los_closer_vpoly_vec(int nvpoly, int nlos,
             among all other LOS without going over it.
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `which_los_closer_vpoly_vec_core`
+    Python, if you need it from cython, use `which_los_closer_vpoly_vec_core`
     """
     warn("This function supposes that the polys are nested from inner to outer",
          Warning)
@@ -4168,6 +4362,7 @@ def which_los_closer_vpoly_vec(int nvpoly, int nlos,
                                     ind_close_tab,
                                     num_threads)
     return np.asarray(ind_close_tab)
+
 
 def which_vpoly_closer_los_vec(int nvpoly, int nlos,
                                np.ndarray[double,ndim=2,mode='c'] ray_orig,
@@ -4204,7 +4399,7 @@ def which_vpoly_closer_los_vec(int nvpoly, int nlos,
             among all other poly without going over it.
     ---
     This is the PYTHON function, use only if you need this computation from
-    Python, if you need it from Cython, use `which_vpoly_closer_los_vec_core`
+    Python, if you need it from cython, use `which_vpoly_closer_los_vec_core`
     """
     warn("This function supposes that the polys are nested from inner to outer",
          Warning)
@@ -4227,3 +4422,1702 @@ def which_vpoly_closer_los_vec(int nvpoly, int nlos,
                                     ind_close_tab,
                                     num_threads)
     return np.asarray(ind_close_tab)
+
+
+
+def _Ves_Vmesh_Tor_SubFromD_cython_old(double dR, double dZ, double dRPhi,
+                                       double[::1] RMinMax, double[::1] ZMinMax,
+                                       list DR=None,
+                                       list DZ=None,
+                                       DPhi=None, VPoly=None,
+                                       str Out='(X,Y,Z)', double margin=_VSMALL):
+    """
+    Return the desired submesh indicated by the limits (DR,DZ,DPhi),
+    for the desired resolution (dR,dZ,dRphi)
+    """
+    cdef double[::1] R0, R, Z, dRPhir, dPhir, NRPhi, hypot
+    cdef double reso_r0, reso_r, reso_z, DPhi0, DPhi1
+    cdef double abs0, abs1, phi, indiijj
+    cdef int64_t[::1] indR0, indR, indZ, Phin, NRPhi0
+    cdef int NR0, NR, NZ, Rn, Zn, nRPhi0, indR0ii, ii, jj, nPhi0, nPhi1, zz
+    cdef int NP, NRPhi_int, radius_ratio
+    cdef np.ndarray[double,ndim=2] Pts, indI
+    cdef np.ndarray[double,ndim=1] iii, dV, ind
+
+
+    warn("You are using the old algorithm for meshing a volume."
+         + " This algorithm is slower than the new one.", Warning)
+
+    # Get the actual R and Z resolutions and mesh elements
+    R0, reso_r0, indR0, NR0 = discretize_line1d(RMinMax, dR, None,
+                                             Lim=True, margin=margin)
+    R, reso_r, indR, NR = discretize_line1d(RMinMax, dR, DR, Lim=True,
+                                          margin=margin)
+    Z, reso_z, indZ, NZ = discretize_line1d(ZMinMax, dZ, DZ, Lim=True,
+                                          margin=margin)
+    Rn = len(R)
+    Zn = len(Z)
+    # Get the limits if any (and make sure to replace them in the proper
+    # quadrants)
+    if DPhi is None:
+        DPhi0, DPhi1 = -c_pi, c_pi
+    else:
+        DPhi0 = c_atan2(c_sin(DPhi[0]), c_cos(DPhi[0]))
+        DPhi1 = c_atan2(c_sin(DPhi[1]), c_cos(DPhi[1]))
+    dRPhir, dPhir = np.empty((Rn,)), np.empty((Rn,))
+    Phin = np.empty((Rn,),dtype=np.int64)
+    NRPhi = np.empty((Rn,))
+    NRPhi0 = np.zeros((Rn,),dtype=np.int64)
+    nRPhi0, indR0ii = 0, 0
+    NP, NPhimax = 0, 0
+    radius_ratio = int(c_ceil(R[Rn-1]/R[0]))
+    for ii in range(0,Rn):
+        # Get the actual RPhi resolution and Phi mesh elements (! depends on R!)
+        NRPhi[ii] = c_ceil(2.*c_pi*R[ii]/dRPhi)
+        NRPhi_int = int(NRPhi[ii])
+        dPhir[ii] = 2.*c_pi/NRPhi[ii]
+        dRPhir[ii] = dPhir[ii]*R[ii]
+        # Get index and cumulated indices from background
+        for jj in range(indR0ii,NR0):
+            if R0[jj]==R[ii]:
+                indR0ii = jj
+                break
+            else:
+                nRPhi0 += <int64_t>c_ceil(2.*c_pi*R0[jj]/dRPhi)
+                NRPhi0[ii] = nRPhi0*NZ
+        # Get indices of phi
+        # Get the extreme indices of the mesh elements that really need to
+        # be created within those limits
+        abs0 = c_abs(DPhi0+c_pi)
+        if abs0-dPhir[ii]*c_floor(abs0/dPhir[ii]) < margin*dPhir[ii]:
+            nPhi0 = int(c_round((DPhi0+c_pi)/dPhir[ii]))
+        else:
+            nPhi0 = int(c_floor((DPhi0+c_pi)/dPhir[ii]))
+        abs1 = c_abs(DPhi1+c_pi)
+        if abs1-dPhir[ii]*c_floor(abs1/dPhir[ii]) < margin*dPhir[ii]:
+            nPhi1 = int(c_round((DPhi1+c_pi)/dPhir[ii])-1)
+        else:
+            nPhi1 = int(c_floor((DPhi1+c_pi)/dPhir[ii]))
+
+        if DPhi0<DPhi1:
+            #indI.append(list(range(nPhi0,nPhi1+1)))
+            Phin[ii] = nPhi1+1-nPhi0
+            if ii==0:
+                indI = np.nan*np.ones((Rn,Phin[ii]*radius_ratio+1))
+            for jj in range(0,Phin[ii]):
+                indI[ii,jj] = <double>( nPhi0+jj )
+        else:
+            #indI.append(list(range(nPhi0,NRPhi_int)+list(range(0,nPhi1+1))))
+            Phin[ii] = nPhi1+1+NRPhi_int-nPhi0
+            if ii==0:
+                indI = np.nan*np.ones((Rn,Phin[ii]*radius_ratio+1))
+            for jj in range(0,NRPhi_int-nPhi0):
+                indI[ii,jj] = <double>( nPhi0+jj )
+            for jj in range(NRPhi_int-nPhi0,Phin[ii]):
+                indI[ii,jj] = <double>( jj- (NRPhi_int-nPhi0) )
+        NP += Zn*Phin[ii]
+    Pts = np.empty((3,NP))
+    ind = np.empty((NP,))
+    dV = np.empty((NP,))
+    # Compute Pts, dV and ind
+    # This triple loop is the int64_test part, it takes ~90% of the CPU time
+    NP = 0
+    if Out.lower()=='(x,y,z)':
+        for ii in range(0,Rn):
+            # To make sure the indices are in increasing order
+            iii = np.sort(indI[ii,~np.isnan(indI[ii,:])])
+            for zz in range(0,Zn):
+                for jj in range(0,Phin[ii]):
+                    indiijj = iii[jj]
+                    phi = -c_pi + (0.5+indiijj)*dPhir[ii]
+                    Pts[0,NP] = R[ii]*c_cos(phi)
+                    Pts[1,NP] = R[ii]*c_sin(phi)
+                    Pts[2,NP] = Z[zz]
+                    ind[NP] = NRPhi0[ii] + indZ[zz]*NRPhi[ii] + indiijj
+                    dV[NP] = reso_r*reso_z*dRPhir[ii]
+                    NP += 1
+    else:
+        for ii in range(0,Rn):
+            iii = np.sort(indI[ii,~np.isnan(indI[ii,:])])
+            #assert iii.size==Phin[ii] and np.all(np.unique(iii)==iii)
+            for zz in range(0,Zn):
+                for jj in range(0,Phin[ii]):
+                    indiijj = iii[jj] #indI[ii,iii[jj]]
+                    Pts[0,NP] = R[ii]
+                    Pts[1,NP] = Z[zz]
+                    Pts[2,NP] = -c_pi + (0.5+indiijj)*dPhir[ii]
+                    ind[NP] = NRPhi0[ii] + indZ[zz]*NRPhi[ii] + indiijj
+                    dV[NP] = reso_r*reso_z*dRPhir[ii]
+                    NP += 1
+    if VPoly is not None:
+        if Out.lower()=='(x,y,z)':
+            hypot = _bgt.compute_hypot(Pts[0,:],Pts[1,:])
+            indin = Path(VPoly.T).contains_points(np.array([hypot,Pts[2,:]]).T,
+                                                  transform=None, radius=0.0)
+            Pts, dV, ind = Pts[:,indin], dV[indin], ind[indin]
+            Ru = np.unique(hypot)
+        else:
+            indin = Path(VPoly.T).contains_points(Pts[:-1,:].T, transform=None,
+                                                  radius=0.0)
+            Pts, dV, ind = Pts[:,indin], dV[indin], ind[indin]
+            Ru = np.unique(Pts[0,:])
+        # TODO : Warning : do we need the following lines ????
+        # if not np.all(Ru==R):
+        #     dRPhir = np.array([dRPhir[ii] for ii in range(0,len(R)) \
+        #                        if R[ii] in Ru])
+    return Pts, dV, ind.astype(np.int64), reso_r, reso_z, np.asarray(dRPhir)
+
+
+def _Ves_Vmesh_Tor_SubFromInd_cython_old(double dR, double dZ, double dRPhi,
+                                     double[::1] RMinMax, double[::1] ZMinMax,
+                                     int64_t[::1] ind, str Out='(X,Y,Z)',
+                                     double margin=_VSMALL):
+    """ Return the desired submesh indicated by the (numerical) indices,
+    for the desired resolution (dR,dZ,dRphi)
+    """
+    cdef double[::1] R, Z, dRPhirRef, dPhir, Ru, dRPhir
+    cdef double reso_r, reso_z, phi
+    cdef int64_t[::1] indR, indZ, NRPhi0, NRPhi
+    cdef int64_t NR, NZ, Rn, Zn, NP=len(ind), radius_ratio
+    cdef int ii=0, jj=0, iiR, iiZ, iiphi
+    cdef double[:,::1] Phi
+    cdef np.ndarray[double,ndim=2] Pts=np.empty((3,NP))
+    cdef np.ndarray[double,ndim=1] dV=np.empty((NP,))
+
+    warn("You are using the old algorithm for meshing a volume."
+         + " This algorithm is slower than the new one.", Warning)
+
+    # Get the actual R and Z resolutions and mesh elements
+    R, reso_r, indR, NR = discretize_line1d(RMinMax, dR, None, Lim=True,
+                                                margin=margin)
+    Z, reso_z, indZ, NZ = discretize_line1d(ZMinMax, dZ, None, Lim=True,
+                                                margin=margin)
+    Rn, Zn = len(R), len(Z)
+
+    # Number of Phi per R
+    dRPhirRef, dPhir = np.empty((NR,)), np.empty((NR,))
+    Ru, dRPhir = np.zeros((NR,)), np.nan*np.ones((NR,))
+    NRPhi, NRPhi0 = np.empty((NR,),dtype=np.int64), np.empty((NR+1,),dtype=np.int64)
+    radius_ratio = int(c_ceil(R[NR-1]/R[0]))
+    for ii in range(0,NR):
+        NRPhi[ii] = <int64_t>(c_ceil(2.*c_pi*R[ii]/dRPhi))
+        dRPhirRef[ii] = 2.*c_pi*R[ii]/<double>(NRPhi[ii])
+        dPhir[ii] = 2.*c_pi/<double>(NRPhi[ii])
+        if ii==0:
+            NRPhi0[ii] = 0
+            Phi = np.empty((NR,NRPhi[ii]*radius_ratio+1))
+        else:
+            NRPhi0[ii] = NRPhi0[ii-1] + NRPhi[ii-1]*NZ
+        for jj in range(0,NRPhi[ii]):
+            Phi[ii,jj] = -c_pi + (0.5+<double>jj)*dPhir[ii]
+
+    if Out.lower()=='(x,y,z)':
+        for ii in range(0,NP):
+            for jj in range(0,NR+1):
+                if ind[ii]-NRPhi0[jj]<0.:
+                    break
+            iiR = jj-1
+            iiZ = (ind[ii] - NRPhi0[iiR])//NRPhi[iiR]
+            iiphi = ind[ii] - NRPhi0[iiR] - iiZ*NRPhi[iiR]
+            phi = Phi[iiR,iiphi]
+            Pts[0,ii] = R[iiR]*c_cos(phi)
+            Pts[1,ii] = R[iiR]*c_sin(phi)
+            Pts[2,ii] = Z[iiZ]
+            dV[ii] = reso_r*reso_z*dRPhirRef[iiR]
+            if Ru[iiR]==0.:
+                dRPhir[iiR] = dRPhirRef[iiR]
+                Ru[iiR] = 1.
+    else:
+        for ii in range(0,NP):
+            for jj in range(0,NR+1):
+                if ind[ii]-NRPhi0[jj]<0.:
+                    break
+            iiR = jj-1
+            iiZ = (ind[ii] - NRPhi0[iiR])//NRPhi[iiR]
+            iiphi = ind[ii] - NRPhi0[iiR] - iiZ*NRPhi[iiR]
+            Pts[0,ii] = R[iiR]
+            Pts[1,ii] = Z[iiZ]
+            Pts[2,ii] = Phi[iiR,iiphi]
+            dV[ii] = reso_r*reso_z*dRPhirRef[iiR]
+            if Ru[iiR]==0.:
+                dRPhir[iiR] = dRPhirRef[iiR]
+                Ru[iiR] = 1.
+    return Pts, dV, reso_r, reso_z, np.asarray(dRPhir)[~np.isnan(dRPhir)]
+
+
+# ==============================================================================
+#
+#                       Solid Angle Computation
+#                        subtended by a sphere
+#
+# ==============================================================================
+def compute_solid_angle_map(double[:,::1] part_coords, double[::1] part_r,
+                            double rstep, double zstep, double phistep,
+                            double[::1] RMinMax, double[::1] ZMinMax,
+                            bint approx=True,
+                            list DR=None, list DZ=None, DPhi=None,
+                            double[:,::1] limit_vpoly=None,
+                            bint block=False,
+                            double[:, ::1] ves_poly=None,
+                            double[:, ::1] ves_norm=None,
+                            double[::1] ves_lims=None,
+                            # int64_t[::1] lstruct_nlim=None,
+                            int64_t[::1] lstruct_nlim=None,
+                            double[::1] lstruct_polyx=None,
+                            double[::1] lstruct_polyy=None,
+                            list lstruct_lims=None,
+                            double[::1] lstruct_normx=None,
+                            double[::1] lstruct_normy=None,
+                            # int64_t[::1] lnvert=None,
+                            int64_t[::1] lnvert=None,
+                            int nstruct_tot=0,
+                            int nstruct_lim=0,
+                            double rmin=-1, bint forbid=True,
+                            double eps_uz=_SMALL, double eps_a=_VSMALL,
+                            double eps_vz=_VSMALL, double eps_b=_VSMALL,
+                            double eps_plane=_VSMALL, str ves_type='Tor',
+                            double margin=_VSMALL, int num_threads=48,
+                            bint test=True):
+    """
+    Computes the 2D map of the integrated solid angles subtended by each of
+    the sz_p particles P of radius part_r at the position part_coords
+    in the sampled volume.
+    If approx, a 8th degree approximation will be used for the computation
+    of the solid angle
+
+    Parameters
+    ----------
+    part_coords: (3, sz_p) double memory-view
+	    cartesian coordinates of P particles
+    part_r: (sz_p) double memory-view
+        the radii of the P particles
+    rstep: double
+        refinement aint64_t radius `r`
+    zstep: double
+        refinement aint64_t height `z`
+    phistep: double
+        refinement aint64_t toroidal direction `phi`
+    approx: bool
+        do you want to use approximation (8th order) or exact formula ?
+        default: True
+    RMinMax: double memory-view
+        limits min and max in `r`
+    ZMinMax: double memory-view
+        limits min and max in `z`
+    DR: double memory-view, optional
+        actual sub-volume limits to get in `r`
+    DZ: double memory-view, optional
+        actual sub-volume limits to get in `z`
+    DPhi: double memory-view, optional
+        actual sub-volume limits to get in `phi`
+    limit_vpoly: (3, npts) double memory-view, optional
+        if we only want to discretize the volume inside a certain flux surface.
+        Defines the `(R,Z)` coords of the poloidal cut of the limiting flux
+        surface.
+    block: bool, optional
+        check if particles are viewable from viewing points or if there is a
+        structural element blocking visibility (False)
+    ves_poly : (2, num_vertex) double array
+       Coordinates of the vertices of the Polygon defining the 2D poloidal
+       cut of the Vessel
+    ves_norm : (2, num_vertex-1) double array
+       Normal vectors going "inwards" of the edges of the Polygon defined
+       by ves_poly
+    nstruct_tot : int
+       Total number of structures (counting each limited structure as one)
+    ves_lims : array
+       Contains the limits min and max of vessel
+    lstruct_polyx : array
+       List of x coordinates of the vertices of all structures on poloidal plane
+       If no structures : None
+    lstruct_polyy : array
+       List of y coordinates of the vertices of all structures on poloidal plane
+       If no structures : None
+    lstruct_lims : array
+       List of limits of all structures
+       If no structures : None
+    lstruct_nlim : array of ints
+       List of number of limits for all structures
+       If no structures : None
+    lstruct_normx : double memory-view, optional
+       List of x-coordinates of "inwards" normal vectors of the polygon of all
+       the structures
+       If no structures : None
+    lstruct_normy : double memory-view, optional
+       List of y-coordinates of "inwards" normal vectors of the polygon of all
+       the structures
+       If no structures : None
+    rmin : double, optional
+       Minimal radius of vessel to take into consideration
+    forbid : bool, optional
+       Should we forbid values behind visible radius ? (see rmin)
+    eps_<val> : double, optional
+       Small value, acceptance of error
+    margin: double, optional
+        tolerance error. Defaults to |_VSMALL|
+    num_threads : int
+       The num_threads argument indicates how many threads the team should
+       consist of. If not given, OpenMP will decide how many threads to use.
+       Typically this is the number of cores available on the machine.
+    test : bool, optional
+       Should we run tests? Default True
+
+    Returns
+    -------
+        pts:    (2, npts) array of (R, Z) coordinates of viewing points in
+                vignette where solid angle is integrated
+        sa_map: (npts, sz_p) array approx solid angle integrated aint64_t phi
+                integral (sa * dphi * r)
+        ind:    (npts) indices to reconstruct (R,Z) map from sa_map
+        rdrdz:  (npts) volume unit: dr*dz
+    """
+    cdef int jj
+    cdef int sz_p
+    cdef int sz_r
+    cdef int sz_z
+    cdef int npts_pol
+    cdef int r_ratio
+    cdef int ind_loc_r0
+    cdef int npts_disc = 0
+    cdef int[1] max_sz_phi
+    cdef double min_phi, max_phi
+    cdef double min_phi_pi
+    cdef double max_phi_pi
+    cdef double abs0, abs1
+    cdef double reso_r_z
+    cdef double twopi_over_dphi
+    cdef int64_t[1] ncells_r0, ncells_r, ncells_z
+    cdef int64_t[::1] ind_mv
+    cdef int64_t[::1] first_ind_mv
+    cdef double[2] limits_dl
+    cdef double[1] reso_r0, reso_r, reso_z
+    cdef double[::1] reso_rdrdz_mv
+    cdef double[::1] lstruct_lims_np
+    cdef double[:, ::1] poly_mv
+    cdef double[:, ::1] pts_mv
+    cdef int64_t[:, ::1] indi_mv
+    cdef int64_t[:, ::1] ind_rz2pol
+    cdef int64_t[:, ::1] is_in_vignette
+    cdef int64_t*  ncells_rphi  = NULL
+    cdef int64_t*  lindex   = NULL
+    cdef int64_t*  lindex_z = NULL
+    cdef int64_t*  sz_phi = NULL
+    cdef double* disc_r0 = NULL
+    cdef double* disc_r  = NULL
+    cdef double* disc_z  = NULL
+    cdef double* step_rphi = NULL
+    cdef np.ndarray[int64_t, ndim=2] indI
+    cdef np.ndarray[int64_t, ndim=1] ind
+    cdef np.ndarray[double, ndim=1] reso_rdrdz
+    cdef np.ndarray[double, ndim=2] pts
+    cdef np.ndarray[double, ndim=2] sa_map
+    #
+    # == Testing inputs ========================================================
+    if test:
+        if block:
+            msg = "ves_poly and ves_norm are not optional arguments"
+            assert ves_poly is not None and ves_norm is not None, msg
+            bool1 = (ves_poly.shape[0]==2 and ves_norm.shape[0]==2
+                     and ves_norm.shape[1]==ves_poly.shape[1]-1)
+            msg = "Args ves_poly & ves_norm must be of the same shape (2, NS)!"
+            assert bool1, msg
+            bool1 = (lstruct_lims is None
+                     or len(lstruct_normy) == len(lstruct_normx))
+            bool2 = (lstruct_normx is None
+                     or len(lstruct_polyx) == len(lstruct_polyy))
+            msg = "Args lstruct_polyx, lstruct_polyy, lstruct_lims,"\
+                + " lstruct_normx, lstruct_normy, must be None or"\
+                + " lists of same len()!"
+            assert bool1 and bool2, msg
+        msg = "[eps_uz,eps_vz,eps_a,eps_b] must be floats < 1.e-4!"
+        assert all([ee < 1.e-4 for ee in [eps_uz, eps_a,
+                                          eps_vz, eps_b,
+                                          eps_plane]]), msg
+        msg = "ves_type must be a str in ['Tor','Lin']!"
+        assert ves_type.lower() in ['tor', 'lin'], msg
+    # ...
+    # .. Getting size of arrays ................................................
+    sz_p = part_coords.shape[1]
+    # # .. Check if points are visible ...........................................
+    # Get the actual R and Z resolutions and mesh elements
+    # .. First we discretize R without limits ..................................
+    _st.cythonize_subdomain_dl(None, limits_dl) # no limits
+    _ = _st.discretize_line1d_core(&RMinMax[0], rstep, limits_dl,
+                                   True, 0, # discretize in absolute mode
+                                   margin, &disc_r0, reso_r0, &lindex,
+                                   ncells_r0)
+    free(lindex) # getting rid of things we dont need
+    lindex = NULL
+    # .. Now the actual R limited  .............................................
+    _st.cythonize_subdomain_dl(DR, limits_dl)
+    sz_r = _st.discretize_line1d_core(&RMinMax[0], rstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_r, reso_r, &lindex,
+                                      ncells_r)
+    free(lindex) # getting rid of things we dont need
+    # .. Now Z .................................................................
+    _st.cythonize_subdomain_dl(DZ, limits_dl)
+    sz_z = _st.discretize_line1d_core(&ZMinMax[0], zstep, limits_dl,
+                                      True, 0, # discretize in absolute mode
+                                      margin, &disc_z, reso_z, &lindex_z,
+                                      ncells_z)
+    # .. Preparing for phi: get the limits if any and make sure to replace them
+    # .. in the proper quadrants ...............................................
+    if DPhi is None:
+        min_phi = -c_pi
+        max_phi = c_pi
+    else:
+        min_phi = DPhi[0] # to avoid conversions
+        min_phi = c_atan2(c_sin(min_phi), c_cos(min_phi))
+        max_phi = DPhi[1] # to avoid conversions
+        max_phi = c_atan2(c_sin(max_phi), c_cos(max_phi))
+    # .. Initialization ........................................................
+    sz_phi = <int64_t*>malloc(sz_r*sizeof(int64_t))
+    ncells_rphi  = <int64_t*>malloc(sz_r*sizeof(int64_t))
+    step_rphi    = <double*>malloc(sz_r*sizeof(double))
+    r_ratio = <int>(c_ceil(disc_r[sz_r - 1] / disc_r[0]))
+    twopi_over_dphi = _TWOPI / phistep
+    ind_loc_r0 = 0
+    min_phi_pi = min_phi + c_pi
+    max_phi_pi = max_phi + c_pi
+    abs0 = c_abs(min_phi_pi)
+    abs1 = c_abs(max_phi_pi)
+    # ... doing 0 loop before ..................................................
+    if min_phi < max_phi:
+        # Get the actual RPhi resolution and Phi mesh elements (! depends on R!)
+        ncells_rphi[0] = <int>c_ceil(twopi_over_dphi * disc_r[0])
+        loc_nc_rphi = ncells_rphi[0]
+        step_rphi[0] = _TWOPI / ncells_rphi[0]
+        inv_drphi = 1. / step_rphi[0]
+        # Get index and cumulated indices from background
+        for jj in range(ind_loc_r0, ncells_r0[0]):
+            if disc_r0[jj]==disc_r[0]:
+                ind_loc_r0 = jj
+                break
+        # Get indices of phi
+        # Get the extreme indices of the mesh elements that really need to
+        # be created within those limits
+        if abs0 - step_rphi[0]*c_floor(abs0 * inv_drphi) < margin*step_rphi[0]:
+            nphi0 = int(c_round((min_phi + c_pi) * inv_drphi))
+        else:
+            nphi0 = int(c_floor((min_phi +c_pi) * inv_drphi))
+        if abs1-step_rphi[0]*c_floor(abs1 * inv_drphi) < margin*step_rphi[0]:
+            nphi1 = int(c_round((max_phi+c_pi) * inv_drphi)-1)
+        else:
+            nphi1 = int(c_floor((max_phi+c_pi) * inv_drphi))
+        sz_phi[0] = nphi1 + 1 - nphi0
+        max_sz_phi[0] = sz_phi[0]
+        ind_i = -np.ones((sz_r, sz_phi[0] * r_ratio + 1), dtype=np.int64)
+        indi_mv = ind_i
+        for jj in range(sz_phi[0]):
+            indi_mv[0, jj] = nphi0 + jj
+        npts_disc += sz_z * sz_phi[0]
+    else:
+        # Get the actual RPhi resolution and Phi mesh elements (! depends on R!)
+        ncells_rphi[0] = <int>c_ceil(twopi_over_dphi * disc_r[0])
+        loc_nc_rphi = ncells_rphi[0]
+        step_rphi[0] = _TWOPI / ncells_rphi[0]
+        inv_drphi = 1. / step_rphi[0]
+        # Get index and cumulated indices from background
+        for jj in range(ind_loc_r0, ncells_r0[0]):
+            if disc_r0[jj]==disc_r[0]:
+                ind_loc_r0 = jj
+                break
+        # Get indices of phi
+        # Get the extreme indices of the mesh elements that really need to
+        # be created within those limits
+        if abs0 - step_rphi[0]*c_floor(abs0 * inv_drphi) < margin*step_rphi[0]:
+            nphi0 = int(c_round((min_phi + c_pi) * inv_drphi))
+        else:
+            nphi0 = int(c_floor((min_phi + c_pi) * inv_drphi))
+        if abs1-step_rphi[0]*c_floor(abs1 * inv_drphi) < margin*step_rphi[0]:
+            nphi1 = int(c_round((max_phi+c_pi) * inv_drphi)-1)
+        else:
+            nphi1 = int(c_floor((max_phi+c_pi) * inv_drphi))
+        sz_phi[0] = nphi1+1+loc_nc_rphi-nphi0
+        max_sz_phi[0] = sz_phi[0]
+        ind_i = -np.ones((sz_r, sz_phi[0] * r_ratio + 1), dtype=np.int64)
+        indi_mv = ind_i
+        for jj in range(loc_nc_rphi - nphi0):
+            indi_mv[0, jj] = nphi0 + jj
+        for jj in range(loc_nc_rphi - nphi0, sz_phi[0]):
+            indi_mv[0, jj] = jj - (loc_nc_rphi - nphi0)
+        npts_disc += sz_z * sz_phi[0]
+    # ... doing the others .....................................................
+    npts_disc += _st.sa_disc_phi(sz_r, sz_z, ncells_rphi, phistep,
+                                 disc_r, disc_r0, step_rphi,
+                                 ind_loc_r0,
+                                 ncells_r0[0], ncells_z[0], &max_sz_phi[0],
+                                 min_phi, max_phi, sz_phi, indi_mv,
+                                 margin, num_threads)
+    # ... vignetting ...........................................................
+    is_in_vignette = np.ones((sz_r, sz_z), dtype=np.int64) # by default yes
+    if limit_vpoly is not None:
+        npts_vpoly = limit_vpoly.shape[1] - 1
+        # we make sure it is closed
+        if not(abs(limit_vpoly[0, 0] - limit_vpoly[0, npts_vpoly]) < _VSMALL
+                and abs(limit_vpoly[1, 0]
+                        - limit_vpoly[1, npts_vpoly]) < _VSMALL):
+            poly_mv = np.concatenate((limit_vpoly, limit_vpoly[:,0:1]), axis=1)
+        else:
+            poly_mv = limit_vpoly
+        _ = _vt.are_in_vignette(sz_r, sz_z,
+                                poly_mv, npts_vpoly,
+                                disc_r, disc_z,
+                                is_in_vignette)
+    # .. preparing for actual discretization ...................................
+    ind_rz2pol = np.empty((sz_r, sz_z), dtype=np.int64)
+    npts_pol = _st.sa_get_index_arrays(ind_rz2pol,
+                                     is_in_vignette,
+                                     sz_r, sz_z)
+    # initializing arrays
+    reso_rdrdz = np.empty((npts_pol, ))
+    sa_map = np.zeros((npts_pol, sz_p))
+    pts = np.empty((2, npts_pol))
+    ind = -np.ones((npts_pol, ), dtype=np.int64)
+    pts_mv = pts
+    ind_mv = ind
+    reso_rdrdz_mv = reso_rdrdz
+    reso_r_z = reso_r[0]*reso_z[0]
+    ind_i = np.sort(ind_i, axis=1)
+    indi_mv = ind_i
+    first_ind_mv = np.argmax(ind_i > -1, axis=1).astype(np.int64)
+    # initializing utilitary arrays
+    num_threads = _ompt.get_effective_num_threads(num_threads)
+    lstruct_lims_np = flatten_lstruct_lims(lstruct_lims)
+    # ..............
+    _st.sa_assemble_arrays(block,
+                           approx,
+                           part_coords,
+                           part_r,
+                           is_in_vignette,
+                           sa_map,
+                           ves_poly,
+                           ves_norm,
+                           ves_lims,
+                           lstruct_nlim,
+                           lstruct_polyx,
+                           lstruct_polyy,
+                           lstruct_lims_np,
+                           lstruct_normx,
+                           lstruct_normy,
+                           lnvert,
+                           nstruct_tot,
+                           nstruct_lim,
+                           rmin,
+                           eps_uz, eps_a,
+                           eps_vz, eps_b,
+                           eps_plane,
+                           forbid,
+                           first_ind_mv,
+                           indi_mv,
+                           sz_p, sz_r, sz_z,
+                           ncells_rphi,
+                           reso_r_z,
+                           disc_r,
+                           step_rphi,
+                           disc_z,
+                           ind_rz2pol,
+                           sz_phi,
+                           reso_rdrdz_mv,
+                           pts_mv,
+                           ind_mv,
+                           num_threads)
+    # ... freeing up memory ....................................................
+    free(lindex_z)
+    free(disc_r)
+    free(disc_z)
+    free(disc_r0)
+    free(sz_phi)
+    free(step_rphi)
+    free(ncells_rphi)
+
+    return pts, sa_map, ind, reso_r_z
+
+
+# ==============================================================================
+#
+#                       Solid Angle Computation
+#                   subtended by multiple apertures
+#
+# ==============================================================================
+
+
+def compute_solid_angle_apertures_unitvectors(
+    # pts: coordinates as three 1d arrays
+    double[::1] pts_x,
+    double[::1] pts_y,
+    double[::1] pts_z,
+    # detectors: polygon coordinates in 2d (common to all detectors)
+    double[::1] det_outline_x0,
+    double[::1] det_outline_x1,
+    # detectors: centers coordinates as three 1d arrays
+    double[::1] det_cents_x,
+    double[::1] det_cents_y,
+    double[::1] det_cents_z,
+    # detectors: normal unit vectors as three 1d arrays (nd = len(det_norm_x))
+    double[::1] det_norm_x,
+    double[::1] det_norm_y,
+    double[::1] det_norm_z,
+    np.ndarray[double, ndim=1] det_e0_x,
+    np.ndarray[double, ndim=1] det_e0_y,
+    np.ndarray[double, ndim=1] det_e0_z,
+    np.ndarray[double, ndim=1] det_e1_x,
+    np.ndarray[double, ndim=1] det_e1_y,
+    np.ndarray[double, ndim=1] det_e1_z,
+    # apertures: indices of first corner of each ap polygon: na = len(ap_ind)
+    int64_t[::1] ap_ind,
+    # apertures: polygon coordinates as three 1d arrays
+    np.ndarray[double, ndim=1] ap_x,
+    np.ndarray[double, ndim=1] ap_y,
+    np.ndarray[double, ndim=1] ap_z,
+    # normal unit vectors
+    double[::1] ap_norm_x,
+    double[::1] ap_norm_y,
+    double[::1] ap_norm_z,
+    # possible extra parameters ?
+    double margin=_VSMALL,
+    int num_threads=10,
+):
+
+    # -----------
+    # Declaration
+
+    cdef int npts = pts_x.size
+    cdef int nd = det_cents_x.size
+    cdef int na = ap_norm_x.size
+    cdef int dd, pp, aa, tt
+    cdef int npa
+    cdef float sca, sca0, sca1
+    cdef float ki
+    cdef np.ndarray[double, ndim=1] ap_x0 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] ap_x1 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] p_a_x0
+    cdef np.ndarray[double, ndim=1] p_a_x1
+    cdef float cx0, cx1
+    cdef float ux, uy, uz, inv_norm
+    cdef np.ndarray[int64_t, ndim=2] tri
+    cdef np.ndarray[double, ndim=1] tri_x
+    cdef np.ndarray[double, ndim=1] tri_y
+    cdef np.ndarray[double, ndim=1] tri_z
+
+    # initialize solid angle array with zeros
+    cdef np.ndarray[double, ndim=2] solid_angle = np.zeros((nd, npts), dtype=float)
+    cdef np.ndarray[double, ndim=2] uvect_x = np.zeros((nd, npts), dtype=float)
+    cdef np.ndarray[double, ndim=2] uvect_y = np.zeros((nd, npts), dtype=float)
+    cdef np.ndarray[double, ndim=2] uvect_z = np.zeros((nd, npts), dtype=float)
+
+    # -------
+    # Compute
+
+    for dd in range(nd):
+
+        # loop 2: on npts (observation points)
+        for pp in range(npts):
+
+            # test if on good side of detector
+            sca0 = (
+                (pts_x[pp] - det_cents_x[dd]) * det_norm_x[dd]
+                + (pts_y[pp] - det_cents_y[dd]) * det_norm_y[dd]
+                + (pts_z[pp] - det_cents_z[dd]) * det_norm_z[dd]
+            )
+
+            if sca0 <= 0:
+                continue
+
+            # flag
+            isok = True
+
+            # loop 3: on na (apertures)
+            for aa in range(na):
+
+                # test if on good side of aperture
+                sca = (
+                    (pts_x[pp] - ap_x[ap_ind[aa]]) * ap_norm_x[aa]
+                    + (pts_y[pp] - ap_y[ap_ind[aa]]) * ap_norm_y[aa]
+                    + (pts_z[pp] - ap_z[ap_ind[aa]]) * ap_norm_z[aa]
+                )
+
+                if sca <= 0:
+                    isok = False
+                    break
+
+                # test if all aperture points can be projected on detector plane from pts
+                for ll in range(ap_ind[aa], ap_ind[aa+1]):
+                    sca1 = (
+                        (ap_x[ll] - pts_x[pp]) * det_norm_x[dd]
+                        + (ap_y[ll] - pts_y[pp]) * det_norm_y[dd]
+                        + (ap_z[ll] - pts_z[pp]) * det_norm_z[dd]
+                    )
+
+                    if sca1 >= 0:
+                        isok = False
+                        break
+
+                    # project in 2d
+                    k = - sca0 / sca1
+                    P_x = pts_x[pp] + k * (ap_x[ll] - pts_x[pp])
+                    P_y = pts_y[pp] + k * (ap_y[ll] - pts_y[pp])
+                    P_z = pts_z[pp] + k * (ap_z[ll] - pts_z[pp])
+
+                    # project in 2d
+                    ap_x0[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e0_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e0_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e0_z[dd]
+                    )
+                    ap_x1[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e1_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e1_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e1_z[dd]
+                    )
+
+                if not isok:
+                    break
+
+            # go to next point
+            if not isok:
+                continue
+
+            # ----------------------------
+            # compute polygon intersection
+
+            # compute intersection
+            p_a = plg.Polygon(np.array([det_outline_x0, det_outline_x1]).T)
+            for aa in range(na):
+                p_a = p_a & plg.Polygon(np.array([
+                    ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                ]).T)
+
+                # stop if no intersection
+                if p_a.nPoints() < 3:
+                    isok = False
+                    break
+
+            # stop if no intersection
+            if not isok:
+                continue
+
+            # -------------------
+            # Get unit vectors
+
+            cx0, cx1 = p_a.center(0)
+            ux = det_cents_x[dd] + cx0*det_e0_x[dd] + cx1*det_e1_x[dd] - pts_x[pp]
+            uy = det_cents_y[dd] + cx0*det_e0_y[dd] + cx1*det_e1_y[dd] - pts_y[pp]
+            uz = det_cents_z[dd] + cx0*det_e0_z[dd] + cx1*det_e1_z[dd] - pts_z[pp]
+            inv_norm = 1./c_sqrt(ux**2 + uy**2 + uz**2)
+            uvect_x[dd, pp] = ux*inv_norm
+            uvect_y[dd, pp] = uy*inv_norm
+            uvect_z[dd, pp] = uz*inv_norm
+
+            # -------------------
+            # rebuild 3d polygon
+
+            # check ccw
+            p_a_x0 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 0])
+            p_a_x1 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 1])
+            if not _check_polygon_2d_counter_clockwise(p_a_x0, p_a_x1):
+                p_a_x0 = np.ascontiguousarray(p_a_x0[::-1])
+                p_a_x1 = np.ascontiguousarray(p_a_x1[::-1])
+
+            # triangulate by ear-clipping ()
+            tri = triangulate_by_earclipping_2d(
+                np.ascontiguousarray([p_a_x0, p_a_x1])
+            )
+
+            # -------------------
+            # compute solid angle
+
+            # loop on triangles
+            for tt in range(tri.shape[0]):
+
+                # get triangle
+                tri_x = (
+                    det_cents_x[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_x[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_x[dd]
+                )
+                tri_y = (
+                    det_cents_y[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_y[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_y[dd]
+                )
+                tri_z = (
+                    det_cents_z[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_z[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_z[dd]
+                )
+
+                # computation 2: solid angle of triangle from pts
+                solid_angle[dd, pp] += _st.comp_sa_tri(
+                    tri_x[0],
+                    tri_y[0],
+                    tri_z[0],
+                    tri_x[1],
+                    tri_y[1],
+                    tri_z[1],
+                    tri_x[2],
+                    tri_y[2],
+                    tri_z[2],
+                    pts_x[pp],
+                    pts_y[pp],
+                    pts_z[pp],
+                )
+
+    # -------
+    # Return
+
+
+    return solid_angle, uvect_x, uvect_y, uvect_z
+
+
+def compute_solid_angle_apertures_visibility(
+    # pts: coordinates as three 1d arrays
+    double[::1] pts_x,
+    double[::1] pts_y,
+    double[::1] pts_z,
+    # detectors: polygon coordinates in 2d (common to all detectors)
+    double[::1] det_outline_x0,
+    double[::1] det_outline_x1,
+    # detectors: centers coordinates as three 1d arrays
+    double[::1] det_cents_x,
+    double[::1] det_cents_y,
+    double[::1] det_cents_z,
+    # detectors: normal unit vectors as three 1d arrays (nd = len(det_norm_x))
+    double[::1] det_norm_x,
+    double[::1] det_norm_y,
+    double[::1] det_norm_z,
+    np.ndarray[double, ndim=1] det_e0_x,
+    np.ndarray[double, ndim=1] det_e0_y,
+    np.ndarray[double, ndim=1] det_e0_z,
+    np.ndarray[double, ndim=1] det_e1_x,
+    np.ndarray[double, ndim=1] det_e1_y,
+    np.ndarray[double, ndim=1] det_e1_z,
+    # apertures: indices of first corner of each ap polygon: na = len(ap_ind)
+    int64_t[::1] ap_ind,
+    # apertures: polygon coordinates as three 1d arrays
+    np.ndarray[double, ndim=1] ap_x,
+    np.ndarray[double, ndim=1] ap_y,
+    np.ndarray[double, ndim=1] ap_z,
+    # normal unit vectors
+    double[::1] ap_norm_x,
+    double[::1] ap_norm_y,
+    double[::1] ap_norm_z,
+    # visibility testing
+    ves_poly=None,
+    ves_norm=None,
+    ves_lims=None,
+    lstruct_polyx=None,
+    lstruct_polyy=None,
+    lstruct_lims=None,
+    lstruct_nlim=None,
+    lstruct_normx=None,
+    lstruct_normy=None,
+    nstruct_tot=None,
+    nstruct_lim=None,
+    lnvert=None,
+    rmin=None,
+    # possible extra parameters ?
+    double margin=_VSMALL,
+    int num_threads=10,
+):
+
+    # -----------
+    # Declaration
+
+    cdef int npts = pts_x.size
+    cdef int nd = det_cents_x.size
+    cdef int na = ap_norm_x.size
+    cdef int dd, pp, aa, tt
+    cdef int npa
+    cdef float sca, sca0, sca1
+    cdef float ki
+    cdef np.ndarray[double, ndim=1] ap_x0 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] ap_x1 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] p_a_x0
+    cdef np.ndarray[double, ndim=1] p_a_x1
+    cdef float cx0, cx1
+    cdef float ux, uy, uz, inv_norm
+    cdef np.ndarray[int64_t, ndim=2] tri
+    cdef np.ndarray[double, ndim=1] tri_x
+    cdef np.ndarray[double, ndim=1] tri_y
+    cdef np.ndarray[double, ndim=1] tri_z
+
+    # initialize solid angle array with zeros
+    cdef np.ndarray[double, ndim=2] solid_angle = np.zeros((nd, npts), dtype=float)
+
+    # -------
+    # Compute
+
+    for dd in range(nd):
+
+        # loop 2: on npts (observation points)
+        for pp in range(npts):
+
+            # test if on good side of detector
+            sca0 = (
+                (pts_x[pp] - det_cents_x[dd]) * det_norm_x[dd]
+                + (pts_y[pp] - det_cents_y[dd]) * det_norm_y[dd]
+                + (pts_z[pp] - det_cents_z[dd]) * det_norm_z[dd]
+            )
+
+            if sca0 <= 0:
+                continue
+
+            # flag
+            isok = True
+
+            # loop 3: on na (apertures)
+            for aa in range(na):
+
+                # test if on good side of aperture
+                sca = (
+                    (pts_x[pp] - ap_x[ap_ind[aa]]) * ap_norm_x[aa]
+                    + (pts_y[pp] - ap_y[ap_ind[aa]]) * ap_norm_y[aa]
+                    + (pts_z[pp] - ap_z[ap_ind[aa]]) * ap_norm_z[aa]
+                )
+
+                if sca <= 0:
+                    isok = False
+                    break
+
+                # test if all aperture points can be projected on detector plane from pts
+                for ll in range(ap_ind[aa], ap_ind[aa+1]):
+                    sca1 = (
+                        (ap_x[ll] - pts_x[pp]) * det_norm_x[dd]
+                        + (ap_y[ll] - pts_y[pp]) * det_norm_y[dd]
+                        + (ap_z[ll] - pts_z[pp]) * det_norm_z[dd]
+                    )
+
+                    if sca1 >= 0:
+                        isok = False
+                        break
+
+                    # project in 2d
+                    k = - sca0 / sca1
+                    P_x = pts_x[pp] + k * (ap_x[ll] - pts_x[pp])
+                    P_y = pts_y[pp] + k * (ap_y[ll] - pts_y[pp])
+                    P_z = pts_z[pp] + k * (ap_z[ll] - pts_z[pp])
+
+                    # project in 2d
+                    ap_x0[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e0_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e0_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e0_z[dd]
+                    )
+                    ap_x1[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e1_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e1_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e1_z[dd]
+                    )
+
+                if not isok:
+                    break
+
+            # go to next point
+            if not isok:
+                continue
+
+            # ----------------------------
+            # compute polygon intersection
+
+            # compute intersection
+            p_a = plg.Polygon(np.array([det_outline_x0, det_outline_x1]).T)
+            for aa in range(na):
+                p_a = p_a & plg.Polygon(np.array([
+                    ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                ]).T)
+
+                # stop if no intersection
+                if p_a.nPoints() < 3:
+                    isok = False
+                    break
+
+            # stop if no intersection
+            if not isok:
+                continue
+
+            # -------------------
+            # Get unit vector
+
+            cx0, cx1 = p_a.center(0)
+            cx = det_cents_x[dd] + cx0*det_e0_x[dd] + cx1*det_e1_x[dd]
+            cy = det_cents_y[dd] + cx0*det_e0_y[dd] + cx1*det_e1_y[dd]
+            cz = det_cents_z[dd] + cx0*det_e0_z[dd] + cx1*det_e1_z[dd]
+
+            # check visibility
+            vis = LOS_isVis_PtFromPts_VesStruct(
+                cx,
+                cy,
+                cz,
+                np.array([[pts_x[pp]], [pts_y[pp]], [pts_z[pp]]]),
+                dist=None,
+                rmin=rmin,
+                ves_poly=ves_poly,
+                ves_norm=ves_norm,
+                ves_lims=ves_lims,
+                lstruct_polyx=lstruct_polyx,
+                lstruct_polyy=lstruct_polyy,
+                lstruct_lims=lstruct_lims,
+                lstruct_nlim=lstruct_nlim,
+                lstruct_normx=lstruct_normx,
+                lstruct_normy=lstruct_normy,
+                lnvert=lnvert,
+                nstruct_tot=nstruct_tot,
+                nstruct_lim=nstruct_lim,
+                forbid=True,
+                ves_type='Tor',
+                test=True,
+            )
+
+            if not vis[0]:
+                continue
+
+            # -------------------
+            # rebuild 3d polygon
+
+            # check ccw
+            p_a_x0 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 0])
+            p_a_x1 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 1])
+            if not _check_polygon_2d_counter_clockwise(p_a_x0, p_a_x1):
+                p_a_x0 = np.ascontiguousarray(p_a_x0[::-1])
+                p_a_x1 = np.ascontiguousarray(p_a_x1[::-1])
+
+            # triangulate by ear-clipping ()
+            tri = triangulate_by_earclipping_2d(
+                np.ascontiguousarray([p_a_x0, p_a_x1])
+            )
+
+            # -------------------
+            # compute solid angle
+
+            # loop on triangles
+            for tt in range(tri.shape[0]):
+
+                # get triangle
+                tri_x = (
+                    det_cents_x[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_x[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_x[dd]
+                )
+                tri_y = (
+                    det_cents_y[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_y[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_y[dd]
+                )
+                tri_z = (
+                    det_cents_z[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_z[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_z[dd]
+                )
+
+                # computation 2: solid angle of triangle from pts
+                solid_angle[dd, pp] += _st.comp_sa_tri(
+                    tri_x[0],
+                    tri_y[0],
+                    tri_z[0],
+                    tri_x[1],
+                    tri_y[1],
+                    tri_z[1],
+                    tri_x[2],
+                    tri_y[2],
+                    tri_z[2],
+                    pts_x[pp],
+                    pts_y[pp],
+                    pts_z[pp],
+                )
+
+
+    # -------
+    # Return
+
+    return solid_angle
+
+
+def compute_solid_angle_apertures_light(
+    # pts: coordinates as three 1d arrays
+    double[::1] pts_x,
+    double[::1] pts_y,
+    double[::1] pts_z,
+    # detectors: polygon coordinates in 2d (common to all detectors)
+    double[::1] det_outline_x0,
+    double[::1] det_outline_x1,
+    # detectors: centers coordinates as three 1d arrays
+    double[::1] det_cents_x,
+    double[::1] det_cents_y,
+    double[::1] det_cents_z,
+    # detectors: normal unit vectors as three 1d arrays (nd = len(det_norm_x))
+    double[::1] det_norm_x,
+    double[::1] det_norm_y,
+    double[::1] det_norm_z,
+    np.ndarray[double, ndim=1] det_e0_x,
+    np.ndarray[double, ndim=1] det_e0_y,
+    np.ndarray[double, ndim=1] det_e0_z,
+    np.ndarray[double, ndim=1] det_e1_x,
+    np.ndarray[double, ndim=1] det_e1_y,
+    np.ndarray[double, ndim=1] det_e1_z,
+    # apertures: indices of first corner of each ap polygon: na = len(ap_ind)
+    int64_t[::1] ap_ind,
+    # apertures: polygon coordinates as three 1d arrays
+    np.ndarray[double, ndim=1] ap_x,
+    np.ndarray[double, ndim=1] ap_y,
+    np.ndarray[double, ndim=1] ap_z,
+    # normal unit vectors
+    double[::1] ap_norm_x,
+    double[::1] ap_norm_y,
+    double[::1] ap_norm_z,
+    # possible extra parameters ?
+    double margin=_VSMALL,
+    int num_threads=10,
+):
+
+    # -----------
+    # Declaration
+
+    cdef int npts = pts_x.size
+    cdef int nd = det_cents_x.size
+    cdef int na = ap_norm_x.size
+    cdef int dd, pp, aa, tt
+    cdef int npa
+    cdef float sca, sca0, sca1
+    cdef float ki
+    cdef np.ndarray[double, ndim=1] ap_x0 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] ap_x1 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] p_a_x0
+    cdef np.ndarray[double, ndim=1] p_a_x1
+    cdef np.ndarray[int64_t, ndim=2] tri
+    cdef np.ndarray[double, ndim=1] tri_x
+    cdef np.ndarray[double, ndim=1] tri_y
+    cdef np.ndarray[double, ndim=1] tri_z
+
+    # initialize solid angle array with zeros
+    cdef np.ndarray[double, ndim=2] solid_angle = np.zeros((nd, npts), dtype=float)
+
+    # -------
+    # Compute
+
+    for dd in range(nd):
+
+        # print('det_cent', det_cents_x[dd], det_cents_y[dd], det_cents_z[dd])
+        # print('det_nin', det_norm_x[dd], det_norm_y[dd], det_norm_z[dd])        # DB
+        # print('det_e0', det_e0_x[dd], det_e0_y[dd], det_e0_z[dd])        # DB
+        # print('det_e1', det_e1_x[dd], det_e1_y[dd], det_e1_z[dd])        # DB
+
+        # loop 2: on npts (observation points)
+        for pp in range(npts):
+
+            # print('pts', pp, pts_x[pp], pts_y[pp], pts_z[pp])        # DB
+
+            # test if on good side of detector
+            sca0 = (
+                (pts_x[pp] - det_cents_x[dd]) * det_norm_x[dd]
+                + (pts_y[pp] - det_cents_y[dd]) * det_norm_y[dd]
+                + (pts_z[pp] - det_cents_z[dd]) * det_norm_z[dd]
+            )
+
+            if sca0 <= 0:
+                # print(f'dd = {dd}, pp = {pp}, skip sca0 = {sca0}')        # DB
+                continue
+
+            # flag
+            isok = True
+
+            # loop 3: on na (apertures)
+            for aa in range(na):
+
+                # print('ap', aa)
+                # print('ap ind', ap_ind[aa], ap_ind[aa+1])
+                # print('ap nin', ap_norm_x[aa], ap_norm_y[aa], ap_norm_z[aa])
+                # print('ap_x', ap_x[ap_ind[aa]:ap_ind[aa+1]])
+                # print('ap_y', ap_y[ap_ind[aa]:ap_ind[aa+1]])
+                # print('ap_z', ap_z[ap_ind[aa]:ap_ind[aa+1]])
+
+                # test if on good side of aperture
+                sca = (
+                    (pts_x[pp] - ap_x[ap_ind[aa]]) * ap_norm_x[aa]
+                    + (pts_y[pp] - ap_y[ap_ind[aa]]) * ap_norm_y[aa]
+                    + (pts_z[pp] - ap_z[ap_ind[aa]]) * ap_norm_z[aa]
+                )
+
+                if sca <= 0:
+                    isok = False
+                    break
+
+                # test if all aperture points can be projected on detector plane from pts
+                for ll in range(ap_ind[aa], ap_ind[aa+1]):
+                    sca1 = (
+                        (ap_x[ll] - pts_x[pp]) * det_norm_x[dd]
+                        + (ap_y[ll] - pts_y[pp]) * det_norm_y[dd]
+                        + (ap_z[ll] - pts_z[pp]) * det_norm_z[dd]
+                    )
+
+                    if sca1 >= 0:
+                        isok = False
+                        break
+
+                    # project in 2d
+                    k = - sca0 / sca1
+                    P_x = pts_x[pp] + k * (ap_x[ll] - pts_x[pp])
+                    P_y = pts_y[pp] + k * (ap_y[ll] - pts_y[pp])
+                    P_z = pts_z[pp] + k * (ap_z[ll] - pts_z[pp])
+
+                    # project in 2d
+                    ap_x0[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e0_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e0_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e0_z[dd]
+                    )
+                    ap_x1[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e1_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e1_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e1_z[dd]
+                    )
+
+                if not isok:
+                    break
+
+                # print('sca0, sca1, k  ', sca0, sca1, k)
+                # print('Px, Py, Pz:  ', P_x, P_y, P_z)
+                # print(
+                    # 'ap01: ',
+                    # ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    # ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                # )
+
+
+            # go to next point
+            if not isok:
+                # print(f'dd = {dd}, pp = {pp}, skip 2 sca = {sca}, aa = {aa}')        # DB
+                continue
+
+            # ----------------------------
+            # compute polygon intersection
+
+            # compute intersection
+            p_a = plg.Polygon(np.array([det_outline_x0, det_outline_x1]).T)
+            for aa in range(na):
+                # print('p_a: ', np.array(p_a.contour(0)).T)
+                # print('with: ', ap_x0[ap_ind[aa]:ap_ind[aa+1]], ap_x1[ap_ind[aa]:ap_ind[aa+1]])
+                p_a = p_a & plg.Polygon(np.array([
+                    ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                ]).T)
+
+                # stop if no intersection
+                if p_a.nPoints() < 3:
+                    isok = False
+                    break
+
+            # stop if no intersection
+            if not isok:
+                # print('skip 3')        # DB
+                continue
+
+            # -------------------
+            # rebuild 3d polygon
+
+            # check ccw
+            p_a_x0 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 0])
+            p_a_x1 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 1])
+            if not _check_polygon_2d_counter_clockwise(p_a_x0, p_a_x1):
+                p_a_x0 = np.ascontiguousarray(p_a_x0[::-1])
+                p_a_x1 = np.ascontiguousarray(p_a_x1[::-1])
+
+            # triangulate by ear-clipping ()
+            tri = triangulate_by_earclipping_2d(
+                np.ascontiguousarray([p_a_x0, p_a_x1])
+            )
+
+            # -------------------
+            # compute solid angle
+
+            # loop on triangles
+            for tt in range(tri.shape[0]):
+
+                # get triangle
+                tri_x = (
+                    det_cents_x[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_x[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_x[dd]
+                )
+                tri_y = (
+                    det_cents_y[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_y[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_y[dd]
+                )
+                tri_z = (
+                    det_cents_z[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_z[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_z[dd]
+                )
+
+                # computation 2: solid angle of triangle from pts
+                solid_angle[dd, pp] += _st.comp_sa_tri(
+                    tri_x[0],
+                    tri_y[0],
+                    tri_z[0],
+                    tri_x[1],
+                    tri_y[1],
+                    tri_z[1],
+                    tri_x[2],
+                    tri_y[2],
+                    tri_z[2],
+                    pts_x[pp],
+                    pts_y[pp],
+                    pts_z[pp],
+                )
+                # print(f'\ttri tt = {tt} / {tri.shape[0]}, solid_angle[dd, pp] = {solid_angle[dd, pp]}')        # DB
+
+    # -------
+    # Return
+
+    # print(solid_angle)   # DB
+
+    return solid_angle
+
+
+def compute_solid_angle_apertures_light_summed(
+    # pts: coordinates as three 1d arrays
+    double[::1] pts_x,
+    double[::1] pts_y,
+    double[::1] pts_z,
+    # detectors: polygon coordinates in 2d (common to all detectors)
+    double[::1] det_outline_x0,
+    double[::1] det_outline_x1,
+    # detectors: centers coordinates as three 1d arrays
+    double[::1] det_cents_x,
+    double[::1] det_cents_y,
+    double[::1] det_cents_z,
+    # detectors: normal unit vectors as three 1d arrays (nd = len(det_norm_x))
+    double[::1] det_norm_x,
+    double[::1] det_norm_y,
+    double[::1] det_norm_z,
+    np.ndarray[double, ndim=1] det_e0_x,
+    np.ndarray[double, ndim=1] det_e0_y,
+    np.ndarray[double, ndim=1] det_e0_z,
+    np.ndarray[double, ndim=1] det_e1_x,
+    np.ndarray[double, ndim=1] det_e1_y,
+    np.ndarray[double, ndim=1] det_e1_z,
+    # apertures: indices of first corner of each ap polygon: na = len(ap_ind)
+    int64_t[::1] ap_ind,
+    # apertures: polygon coordinates as three 1d arrays
+    np.ndarray[double, ndim=1] ap_x,
+    np.ndarray[double, ndim=1] ap_y,
+    np.ndarray[double, ndim=1] ap_z,
+    # normal unit vectors
+    double[::1] ap_norm_x,
+    double[::1] ap_norm_y,
+    double[::1] ap_norm_z,
+    # possible extra parameters ?
+    double margin=_VSMALL,
+    int num_threads=10,
+):
+
+    # -----------
+    # Declaration
+
+    cdef int npts = pts_x.size
+    cdef int nd = det_cents_x.size
+    cdef int na = ap_norm_x.size
+    cdef int dd, pp, aa, tt
+    cdef int npa
+    cdef float sca, sca0, sca1
+    cdef float ki
+    cdef np.ndarray[double, ndim=1] ap_x0 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] ap_x1 = np.copy(ap_x)
+    cdef np.ndarray[double, ndim=1] p_a_x0
+    cdef np.ndarray[double, ndim=1] p_a_x1
+    cdef np.ndarray[int64_t, ndim=2] tri
+    cdef np.ndarray[double, ndim=1] tri_x
+    cdef np.ndarray[double, ndim=1] tri_y
+    cdef np.ndarray[double, ndim=1] tri_z
+
+    # initialize solid angle array with zeros
+    cdef float solid_angle = 0.
+
+    # -------
+    # Compute
+
+    for dd in range(nd):
+
+        # print('det_cent', det_cents_x[dd], det_cents_y[dd], det_cents_z[dd])
+        # print('det_nin', det_norm_x[dd], det_norm_y[dd], det_norm_z[dd])        # DB
+        # print('det_e0', det_e0_x[dd], det_e0_y[dd], det_e0_z[dd])        # DB
+        # print('det_e1', det_e1_x[dd], det_e1_y[dd], det_e1_z[dd])        # DB
+
+        # loop 2: on npts (observation points)
+        for pp in range(npts):
+
+            # print('pts', pp, pts_x[pp], pts_y[pp], pts_z[pp])        # DB
+
+            # test if on good side of detector
+            sca0 = (
+                (pts_x[pp] - det_cents_x[dd]) * det_norm_x[dd]
+                + (pts_y[pp] - det_cents_y[dd]) * det_norm_y[dd]
+                + (pts_z[pp] - det_cents_z[dd]) * det_norm_z[dd]
+            )
+
+            if sca0 <= 0:
+                # print('skip', sca0)        # DB
+                continue
+
+            # flag
+            isok = True
+
+            # loop 3: on na (apertures)
+            for aa in range(na):
+
+                # print('ap', aa)
+                # print('ap ind', ap_ind[aa], ap_ind[aa+1])
+                # print('ap nin', ap_norm_x[aa], ap_norm_y[aa], ap_norm_z[aa])
+                # print('ap_x', ap_x[ap_ind[aa]:ap_ind[aa+1]])
+                # print('ap_y', ap_y[ap_ind[aa]:ap_ind[aa+1]])
+                # print('ap_z', ap_z[ap_ind[aa]:ap_ind[aa+1]])
+
+                # test if on good side of aperture
+                sca = (
+                    (pts_x[pp] - ap_x[ap_ind[aa]]) * ap_norm_x[aa]
+                    + (pts_y[pp] - ap_y[ap_ind[aa]]) * ap_norm_y[aa]
+                    + (pts_z[pp] - ap_z[ap_ind[aa]]) * ap_norm_z[aa]
+                )
+
+                if sca <= 0:
+                    isok = False
+                    break
+
+                # test if all aperture points can be projected on detector plane from pts
+                for ll in range(ap_ind[aa], ap_ind[aa+1]):
+                    sca1 = (
+                        (ap_x[ll] - pts_x[pp]) * det_norm_x[dd]
+                        + (ap_y[ll] - pts_y[pp]) * det_norm_y[dd]
+                        + (ap_z[ll] - pts_z[pp]) * det_norm_z[dd]
+                    )
+
+                    if sca1 >= 0:
+                        isok = False
+                        break
+
+                    # project in 2d
+                    k = - sca0 / sca1
+                    P_x = pts_x[pp] + k * (ap_x[ll] - pts_x[pp])
+                    P_y = pts_y[pp] + k * (ap_y[ll] - pts_y[pp])
+                    P_z = pts_z[pp] + k * (ap_z[ll] - pts_z[pp])
+
+                    # project in 2d
+                    ap_x0[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e0_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e0_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e0_z[dd]
+                    )
+                    ap_x1[ll] = (
+                        (P_x - det_cents_x[dd]) * det_e1_x[dd]
+                        + (P_y - det_cents_y[dd]) * det_e1_y[dd]
+                        + (P_z - det_cents_z[dd]) * det_e1_z[dd]
+                    )
+
+                if not isok:
+                    break
+
+                # print('sca0, sca1, k  ', sca0, sca1, k)
+                # print('Px, Py, Pz:  ', P_x, P_y, P_z)
+                # print(
+                    # 'ap01: ',
+                    # ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    # ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                # )
+
+
+            # go to next point
+            if not isok:
+                # print('skip 2', sca, aa)        # DB
+                continue
+
+            # ----------------------------
+            # compute polygon intersection
+
+            # compute intersection
+            p_a = plg.Polygon(np.array([det_outline_x0, det_outline_x1]).T)
+            for aa in range(na):
+                # print('p_a: ', np.array(p_a.contour(0)).T)
+                # print('with: ', ap_x0[ap_ind[aa]:ap_ind[aa+1]], ap_x1[ap_ind[aa]:ap_ind[aa+1]])
+                p_a = p_a & plg.Polygon(np.array([
+                    ap_x0[ap_ind[aa]:ap_ind[aa+1]],
+                    ap_x1[ap_ind[aa]:ap_ind[aa+1]],
+                ]).T)
+
+                # stop if no intersection
+                if p_a.nPoints() < 3:
+                    isok = False
+                    break
+
+            # stop if no intersection
+            if not isok:
+                # print('skip 3')        # DB
+                continue
+
+            # -------------------
+            # rebuild 3d polygon
+
+            # check ccw
+            p_a_x0 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 0])
+            p_a_x1 = np.ascontiguousarray(np.array(p_a.contour(0))[:, 1])
+            if not _check_polygon_2d_counter_clockwise(p_a_x0, p_a_x1):
+                p_a_x0 = np.ascontiguousarray(p_a_x0[::-1])
+                p_a_x1 = np.ascontiguousarray(p_a_x1[::-1])
+
+            # triangulate by ear-clipping ()
+            tri = triangulate_by_earclipping_2d(
+                np.ascontiguousarray([p_a_x0, p_a_x1])
+            )
+
+            # -------------------
+            # compute solid angle
+
+            # loop on triangles
+            for tt in range(tri.shape[0]):
+
+                # get triangle
+                tri_x = (
+                    det_cents_x[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_x[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_x[dd]
+                )
+                tri_y = (
+                    det_cents_y[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_y[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_y[dd]
+                )
+                tri_z = (
+                    det_cents_z[dd]
+                    + p_a_x0[tri[tt, :]] * det_e0_z[dd]
+                    + p_a_x1[tri[tt, :]] * det_e1_z[dd]
+                )
+
+                # computation 2: solid angle of triangle from pts
+                solid_angle += _st.comp_sa_tri(
+                    tri_x[0],
+                    tri_y[0],
+                    tri_z[0],
+                    tri_x[1],
+                    tri_y[1],
+                    tri_z[1],
+                    tri_x[2],
+                    tri_y[2],
+                    tri_z[2],
+                    pts_x[pp],
+                    pts_y[pp],
+                    pts_z[pp],
+                )
+                # print('tri', tt, solid_angle[dd, pp])        # DB
+
+    # -------
+    # Return
+
+    return solid_angle
+
+
+def compute_solid_angle_noapertures(
+    # pts: coordinates as three 1d arrays
+    double[::1] pts_x,
+    double[::1] pts_y,
+    double[::1] pts_z,
+    # detectors: polygon coordinates in 2d (common to all detectors)
+    np.ndarray[double, ndim=1] det_outline_x0,
+    np.ndarray[double, ndim=1] det_outline_x1,
+    # detectors: centers coordinates as three 1d arrays
+    double[::1] det_cents_x,
+    double[::1] det_cents_y,
+    double[::1] det_cents_z,
+    # detectors: normal unit vectors as three 1d arrays (nd = len(det_norm_x))
+    double[::1] det_norm_x,
+    double[::1] det_norm_y,
+    double[::1] det_norm_z,
+    np.ndarray[double, ndim=1] det_e0_x,
+    np.ndarray[double, ndim=1] det_e0_y,
+    np.ndarray[double, ndim=1] det_e0_z,
+    np.ndarray[double, ndim=1] det_e1_x,
+    np.ndarray[double, ndim=1] det_e1_y,
+    np.ndarray[double, ndim=1] det_e1_z,
+    # possible extra parameters ?
+    double margin=_VSMALL,
+    int num_threads=10,
+):
+    """ Typically used to compute the etendue of a single-aperture set of
+    detectors, where the points are taken in the aperture plane to get rid of
+    it
+
+    Only valid on a plane perpendicular to the LOS
+
+    => use for simple cases
+    => used as a testing ground before more complex routines
+
+    """
+
+    # -----------
+    # Declaration
+
+    cdef int npts = pts_x.size
+    cdef int nd = det_cents_x.size
+    cdef int nout = det_outline_x0.size
+    cdef int dd, nn, pp, tt
+    cdef int tri0, tri1, tri2
+    cdef float sca
+    cdef double[::1] poly_x
+    cdef double[::1] poly_y
+    cdef double[::1] poly_z
+
+    # initialize solid angle array with zeros
+    cdef np.ndarray[double, ndim=2] solid_angle = np.zeros((nd, npts), dtype=float)
+
+    # -------
+    # Compute
+
+    # triangulate det by ear-clipping
+    tri = triangulate_by_earclipping_2d(np.array([det_outline_x0, det_outline_x1]))
+
+    for dd in range(nd):
+
+        # build 3d polygon
+        poly_x = det_cents_x[dd] + det_outline_x0 * det_e0_x[dd] + det_outline_x1 * det_e1_x[dd]
+        poly_y = det_cents_y[dd] + det_outline_x0 * det_e0_y[dd] + det_outline_x1 * det_e1_y[dd]
+        poly_z = det_cents_z[dd] + det_outline_x0 * det_e0_z[dd] + det_outline_x1 * det_e1_z[dd]
+
+        # loop 2: on npts (observation points)
+        for pp in range(npts):
+
+            # test if on good side of detector
+            sca = (
+                (pts_x[pp] - det_cents_x[dd]) * det_norm_x[dd]
+                + (pts_y[pp] - det_cents_y[dd]) * det_norm_y[dd]
+                + (pts_z[pp] - det_cents_z[dd]) * det_norm_z[dd]
+            )
+
+            if sca <= 0:
+                continue
+
+            # loop on triangles
+            for tt in range(tri.shape[0]):
+
+                tri0 = tri[tt, 0]
+                tri1 = tri[tt, 1]
+                tri2 = tri[tt, 2]
+
+                # computation 2: solid angle of triangle from pts
+                solid_angle[dd, pp] += _st.comp_sa_tri(
+                    poly_x[tri0],
+                    poly_y[tri0],
+                    poly_z[tri0],
+                    poly_x[tri1],
+                    poly_y[tri1],
+                    poly_z[tri1],
+                    poly_x[tri2],
+                    poly_y[tri2],
+                    poly_z[tri2],
+                    pts_x[pp],
+                    pts_y[pp],
+                    pts_z[pp],
+                )
+
+    return solid_angle
