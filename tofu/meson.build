@@ -40,6 +40,23 @@ foreach subdir: pure_subdirs
   install_subdir(subdir, install_dir: tofu_dir)
 endforeach
 
+# dumpro: dust movie processing (pure python); development material excluded
+install_subdir(
+  'dumpro',
+  install_dir: tofu_dir,
+  exclude_directories: [
+    'data',
+    'test_codes',
+    'image_comp/test_codes',
+    'video_comp/test_codes',
+    'v2/figures',
+  ],
+  exclude_files: [
+    'Rapport de stage.docx',
+    'Reliability database.xlsx',
+  ],
+)
+
 # ################################
 # extension modules => subdir with meson.build
 # ################################
